@@ -9,7 +9,6 @@
 #define LOCK_SCREEN_HPP
 #include "lock-password.hh"
 #include "lvgl/lvgl.h"
-#include "page.hh"
 #include <cstdint>
 
 namespace ui
@@ -28,31 +27,24 @@ enum class LockState : std::uint8_t
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-// 锁屏页; 默认收场方式 DESTROY (每次进来重头输密码), 注册名 "lock"
-class LockScreen : public Page
+// 锁屏页内容: 构造即在 parent 下建控件树, 控件归 LVGL 父子树 (删页面即回收)
+class LockScreen
 {
 public:
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /**
-     * @brief 构造
-     * @param[in] app App& 组合根引用, 页面靠它访问外壳与焦点组
+     * @brief 构造并建控件树, 同时收起桌面图标、显示解锁提示
+     * @param[in] app    App&       组合根引用, 页面靠它访问外壳与焦点组
+     * @param[in] parent lv_obj_t*  挂载父对象 (页面容器)
      */
-    explicit LockScreen(App& app);
-    ~LockScreen() override;
+    LockScreen(App& app, lv_obj_t* parent);
+    ~LockScreen();
 
     LockScreen(const LockScreen&) = delete;
     LockScreen& operator=(const LockScreen&) = delete;
     LockScreen(LockScreen&&) = delete;
     LockScreen& operator=(LockScreen&&) = delete;
-
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    void enter(lv_obj_t* parent) override;
-    void exit() override;
-    /* 跳页由本页自己在 on_tip_timeout 里发起, 这里恒 false:
-       否则 App::tick 会再替本页 back() 一次, 两个换页请求只有一个槽位, 会互相顶掉 */
-    bool is_finished() const override { return false; }
 
     /**
      * @brief 提交一次密码 (输入框 ENTER 事件与外部模拟输入都走这里)
@@ -65,12 +57,8 @@ private:
     /**
      * @brief 建锁屏控件树
      * @param[in] parent lv_obj_t* 挂载父对象
-     * @return bool 建成功返回 true
      */
-    bool create_widgets(lv_obj_t* parent);
-
-    // 拆控件树; lv_obj_delete 会连带把子控件从焦点组摘掉
-    void destroy_widgets();
+    void create_widgets(lv_obj_t* parent);
 
     // 把输入框加进焦点组并聚焦
     void grab_focus();
@@ -109,7 +97,8 @@ private:
     LockState          state_ = LockState::LOCKED;                 // 页面状态
     std::uint8_t       fail_count_ = 0U;                           // 连续失败次数
 
-    /* 控件树根由基类 Page 持有, 这里只留派生类要单独动的两个 */
+    /* 控件树根是页面容器下的玻璃卡片, 这里只留需要单独动的几个 */
+    lv_obj_t*   root_ = nullptr;      // 玻璃卡片 (页面容器下)
     lv_obj_t*   textarea_ = nullptr;  // 密码输入框 (根的第一个子节点)
     lv_obj_t*   tip_label_ = nullptr; // 提示标签
     lv_timer_t* tip_timer_ = nullptr; // 提示 1.5s 一次性定时器

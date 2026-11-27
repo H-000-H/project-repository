@@ -133,8 +133,7 @@ else()
         app/cmd/uart/app_uart_cmd.hh
         app/button/app_button.cc
         app/button/app_button.hh
-        app/button/lib/button.hh
-        ui/display/display_base.hh)
+        app/button/lib/button.hh)
 
     target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/hal"
@@ -221,6 +220,10 @@ if(NOT BOOT_BUILD AND UI_LVGL)
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE ${UI_SRCS}
         # app/ui/main/ui_task.cc 在 cmake/stm32/CMakeLists.txt 的 STM32_APP_SRCS 里, 此处不重复列
         app/ui/main/ui_app.cc
+        app/ui/page/page-manage/page-manage.cc
+        app/ui/page/page-manage/page-manage.hh
+        app/ui/page/page-router/page_router.cc
+        app/ui/page/page-router/page_router.hh
         app/ui/global/dektop/desktop.cc
         app/ui/global/dektop/desktop_320x240.c
         app/ui/global/top-bar/top_bar.cc
@@ -229,7 +232,6 @@ if(NOT BOOT_BUILD AND UI_LVGL)
         app/ui/home/setting/base/setting_base.hh
         app/ui/home/setting/main/setting_main.cc
         app/secure/lock-password/lock-password.cc
-        app/ui/main/page.hh
         app/ui/common/page_layout.cc
         app/ui/common/page_layout.hh
         app/ui/main/ui_app.hh
@@ -255,7 +257,8 @@ if(NOT BOOT_BUILD AND UI_LVGL)
         "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/*"
         "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/global/*"
         "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/home/*"
-        "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/home/setting/*")
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/home/setting/*"
+        "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/page/*")
     set(UI_INC_SUBDIRS "")
     foreach(d ${UI_INC_DIRS} ${APP_UI_INC_DIRS})
         if(IS_DIRECTORY "${d}")

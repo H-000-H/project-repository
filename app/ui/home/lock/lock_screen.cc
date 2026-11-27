@@ -23,9 +23,7 @@
 namespace ui
 {
 constexpr const char* const kTag = "lock_screen";
-// 页表注册名
-constexpr const char* const kPageName = "lock";
-// 解锁后去哪: 页表里的名字, 由 SettingMain 自己注册
+// 解锁后去哪: ui_app 的页面名
 constexpr const char* const kNextPageName = "setting";
 constexpr const char* const kUnlockHint = "Unlock with any operation";
 constexpr const char* const kTipOk = "Welcome";
@@ -35,39 +33,10 @@ constexpr std::uint32_t kTipShowMs = 1500U;
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-LockScreen::LockScreen(App& app) : Page(PageQuit::DESTROY, kPageName), app_(app)
+LockScreen::LockScreen(App& app, lv_obj_t* parent) : app_(app)
 {
     lv_style_init(&this->style_glass_);
-}
-
-LockScreen::~LockScreen()
-{
-    this->destroy_widgets();
-    lv_style_reset(&this->style_glass_);
-}
-
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-void LockScreen::enter(lv_obj_t* parent)
-{
-    if(this->has_widgets())
-    {
-        if(!this->reuse_root())
-        {
-            return;
-        }
-        if(this->textarea_ != nullptr)
-        {
-            lv_textarea_set_text(this->textarea_, "");
-        }
-    }
-    else if(!this->create_widgets(parent))
-    {
-        return;
-    }
-
-    this->state_ = LockState::LOCKED;
-    this->fail_count_ = 0U;
+    this->create_widgets(parent);
 
     this->app_.get_desktop().set_top_text(kUnlockHint);
     this->grab_focus();
@@ -75,11 +44,18 @@ void LockScreen::enter(lv_obj_t* parent)
     this->app_.get_desktop().set_app_bar_visible(false);
 }
 
-void LockScreen::exit()
+LockScreen::~LockScreen()
 {
-    this->app_.get_desktop().set_top_text("");          /* 收走桌面提示 */
-    this->app_.get_desktop().set_app_bar_visible(true); /* 离开锁屏才把图标放回来 */
-    this->destroy_widgets();
+    /* 先撤定时器: 它的 user_data 指着本对象, 不撤掉下一轮会回来写已释放的控件树 */
+    if(this->tip_timer_ != nullptr)
+    {
+        lv_timer_delete(this->tip_timer_);
+        this->tip_timer_ = nullptr;
+    }
+    /* 离开锁屏才把图标放回来, 提示文字也收走 */
+    this->app_.get_desktop().set_top_text("");
+    this->app_.get_desktop().set_app_bar_visible(true);
+    lv_style_reset(&this->style_glass_);
 }
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
@@ -125,20 +101,20 @@ void LockScreen::on_tip_timeout()
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-bool LockScreen::create_widgets(lv_obj_t* parent)
+void LockScreen::create_widgets(lv_obj_t* parent)
 {
     if(parent == nullptr)
     {
         MT_LOG_ERROR(kTag, "parent 为空, 外壳还没建好");
-        return false;
+        return;
     }
 
     lv_obj_t* root = lv_obj_create(parent);
     if(root == nullptr)
     {
-        return false;
+        return;
     }
-    this->set_root(root); /* 根交给基类持有: 隐藏/复用/拆除都只认它 */
+    this->root_ = root;
     lv_obj_set_size(root, LV_PCT(60), LV_PCT(8));
     lv_obj_align(root, LV_ALIGN_TOP_MID, 0, 40);
     lv_obj_set_style_pad_all(root, 8, LV_PART_MAIN);
@@ -157,8 +133,9 @@ bool LockScreen::create_widgets(lv_obj_t* parent)
     this->textarea_ = lv_textarea_create(root);
     if(this->textarea_ == nullptr)
     {
-        this->destroy_root();
-        return false;
+        lv_obj_delete(root);
+        this->root_ = nullptr;
+        return;
     }
     lv_obj_set_size(this->textarea_, LV_PCT(100), LV_PCT(100));
     lv_obj_align(this->textarea_, LV_ALIGN_TOP_MID, 0, -LV_PCT(10));
@@ -166,20 +143,6 @@ bool LockScreen::create_widgets(lv_obj_t* parent)
     lv_textarea_set_one_line(this->textarea_, true);
     /* user_data 传 this: 回调里拿回页面对象 */
     lv_obj_add_event_cb(this->textarea_, enter_event_cb, LV_EVENT_READY, this);
-    return true;
-}
-
-void LockScreen::destroy_widgets()
-{
-    /* 先撤定时器: 它的 user_data 指着本对象, 不撤掉下一轮会回来写已释放的控件树 */
-    if(this->tip_timer_ != nullptr)
-    {
-        lv_timer_delete(this->tip_timer_);
-        this->tip_timer_ = nullptr;
-    }
-    this->destroy_root();
-    this->textarea_ = nullptr;
-    this->tip_label_ = nullptr;
 }
 
 void LockScreen::grab_focus()
@@ -197,15 +160,14 @@ void LockScreen::grab_focus()
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 void LockScreen::show_tip(const char* text, lv_color_t color)
 {
-    lv_obj_t* root = this->get_root();
-    if(root == nullptr)
+    if(this->root_ == nullptr)
     {
         MT_LOG_ERROR(kTag, "控件树还没建");
         return;
     }
     if(this->tip_label_ == nullptr)
     {
-        this->tip_label_ = lv_label_create(root);
+        this->tip_label_ = lv_label_create(this->root_);
         if(this->tip_label_ == nullptr)
         {
             return;

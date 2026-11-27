@@ -19,43 +19,21 @@ constexpr const char* const kTag = "setting_main";
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-SettingMain::SettingMain(App& app) : Page(PageQuit::HIDE, "setting"), app_(app)
+SettingMain::SettingMain(App& app, lv_obj_t* parent) : app_(app)
 {
-}
-
-SettingMain::~SettingMain()
-{
-    this->destroy_root();
-}
-
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-void SettingMain::enter(lv_obj_t* parent)
-{
-    if(this->has_widgets())
+    this->root_ = setting_base::create_page(parent);
+    if(this->root_ == nullptr)
     {
-        if(!this->reuse_root())
-        {
-            return;
-        }
+        MT_LOG_ERROR(kTag, "create_page failed");
+        return;
     }
-    else
-    {
-        lv_obj_t* root = setting_base::create_page(parent);
-        if(root == nullptr)
-        {
-            MT_LOG_ERROR(kTag, "create_page failed");
-            return;
-        }
-        this->set_root(root);
-        create_scroll();
-        create_option_blue();
-        create_option_net();
-        create_option_power();
-        /* 返回键只挂一次: bind_back_key 是无条件 add_event_cb,
-           复用时再挂一次会让一次 ESC 连退多层 */
-        this->app_.bind_back_key(this->option_blue_);
-    }
+    this->create_scroll();
+    this->create_option_blue();
+    this->create_option_net();
+    this->create_option_power();
+    /* 返回键只挂一次: bind_back_key 是无条件 add_event_cb,
+       页面重建时旧控件已随页面删掉, 不会重复挂 */
+    this->app_.bind_back_key(this->option_blue_);
 
     this->grab_focus();
 }
@@ -72,11 +50,6 @@ void SettingMain::grab_focus()
     lv_group_focus_obj(this->option_blue_);
 }
 
-void SettingMain::exit()
-{
-    this->destroy_widgets();
-}
-
 bool SettingMain::create_scroll()
 {
     if(this->scroll_ != nullptr)
@@ -84,26 +57,13 @@ bool SettingMain::create_scroll()
         MT_LOG_ERROR(kTag, "create_scroll: scroll has been created");
         return true;
     }
-    this->scroll_ = setting_base::create_scroll(get_root());
+    this->scroll_ = setting_base::create_scroll(this->root_);
     if(this->scroll_ == nullptr)
     {
         MT_LOG_ERROR(kTag, "create_scroll failed");
         return false;
     }
     return true;
-}
-
-void SettingMain::destroy_widgets()
-{
-    destroy_root();
-    /* 子控件lvgl自己释放 */
-    this->scroll_ = nullptr;
-    this->option_blue_ = nullptr;
-    this->option_blue_text_ = nullptr;
-    this->option_net_ = nullptr;
-    this->option_net_text_ = nullptr;
-    this->option_power_ = nullptr;
-    this->option_power_text_ = nullptr;
 }
 
 bool SettingMain::create_option_blue()

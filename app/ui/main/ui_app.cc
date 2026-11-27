@@ -1,26 +1,41 @@
 /**
  * @file ui_app.cc
  * @author H-000-H
- * @brief UI 组合根实现: 输入设备装配 + 外壳创建 + 页表注册与返回栈路由
+ * @brief UI 组合根实现: 输入设备装配 + 外壳/主窗口创建 + 单页面的排队切换
  * @copyright SPDX-License-Identifier: Apache-2.0
  */
 #include "ui_app.hh"
 #include "input_backend.hh"
 #include "system_log.h"
-#include <cstdint>
 #include <cstring>
 #include <lvgl/core/lv_group.h>
+#include <lvgl/core/lv_obj_style.h>
 
 namespace ui
 {
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 constexpr const char* const kTag = "ui_app";
+// 页面名 (ui_task / 桌面图标 / 锁屏跳转都用这两个字符串)
+constexpr const char* const kLockName = "lock";
+constexpr const char* const kSettingName = "setting";
 
 namespace
 {
-// 栈里没找到时的下标
-constexpr std::size_t kNoSlot = static_cast<std::size_t>(-1);
+// 名字比对: 空指针当不匹配
+bool name_is(const char* name, const char* target)
+{
+    return (name != nullptr) && (std::strcmp(name, target) == 0);
+}
+
+// 页面容器只当挂载点: 去掉主题默认卡片样式(底色/圆角/内边距), 桌面壁纸透出来
+void strip_page_style(lv_obj_t* obj)
+{
+    lv_obj_remove_style_all(obj); /* 会连本地宽高一起清掉, 下面补回来 */
+    lv_obj_set_size(obj, LV_PCT(100), LV_PCT(100));
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE); /* 透传点击: 别挡住桌面图标 */
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+}
 } // namespace
 
 bool App::init(lv_display_t* disp, InputBackend& input)
@@ -43,6 +58,16 @@ bool App::init(lv_display_t* disp, InputBackend& input)
     }
     /* 桌面图标点击要跳页: Desktop 是 App 的成员, 构造期拿不到 App, 这里事后注入 */
     this->desktop_.bind_router(*this);
+
+    /* 全局根挂在桌面场景根下: 页面才盖在图标之上; 静态存储, 不走堆 */
+    this->window_ = MainWindow::create(this->desktop_.get_screen());
+    if((this->window_ == nullptr) || (this->window_->root() == nullptr))
+    {
+        MT_LOG_ERROR(kTag, "main window create failed");
+        return false;
+    }
+    strip_page_style(this->window_->root());
+
     if(!this->top_bar_.create(disp))
     {
         MT_LOG_ERROR(kTag, "top bar create failed");
@@ -84,117 +109,44 @@ lv_group_t* App::get_group() const
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-// 页表: 运行期注册
-
-bool App::bind_page(Page& page)
-{
-    const char* name = page.name();
-    if((name == nullptr) || (name[0] == '\0'))
-    {
-        MT_LOG_ERROR(kTag, "bind_page: 页面没报名字, 拒绑");
-        return false;
-    }
-
-    std::size_t free_slot = kNoSlot;
-    for(std::size_t i = 0U; i < kPageSlotMax; ++i)
-    {
-        Page* bound = this->table_[i];
-        if(bound == nullptr)
-        {
-            if(free_slot == kNoSlot)
-            {
-                free_slot = i; /* 记下第一个空槽 */
-            }
-            continue;
-        }
-        if(bound == &page)
-        {
-            return true; /* 重复绑同一个对象: 幂等 */
-        }
-        if(std::strcmp(bound->name(), name) == 0)
-        {
-            MT_LOG_ERROR(kTag, "bind_page: 名字 \"%s\" 已被占用, 后一个页面进不了表", name);
-            return false;
-        }
-    }
-
-    if(free_slot == kNoSlot)
-    {
-        MT_LOG_ERROR(kTag, "bind_page: 页表满了(%u), \"%s\" 进不去 (加大 kPageSlotMax)",
-                     static_cast<unsigned>(kPageSlotMax), name);
-        return false;
-    }
-    this->table_[free_slot] = &page;
-    MT_LOG_INFO(kTag, "page \"%s\" bound (quit=%s)", name,
-                (page.quit_mode() == PageQuit::HIDE) ? "hide" : "destroy");
-    return true;
-}
-
-Page* App::page_of(const char* name) const
-{
-    if((name == nullptr) || (name[0] == '\0'))
-    {
-        return nullptr;
-    }
-    for(std::size_t i = 0U; i < kPageSlotMax; ++i)
-    {
-        Page* bound = this->table_[i];
-        if((bound != nullptr) && (std::strcmp(bound->name(), name) == 0))
-        {
-            return bound;
-        }
-    }
-    return nullptr;
-}
-
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 // 换页请求: 只排队
 
 bool App::show_page(const char* name)
 {
-    Page* target = this->page_of(name);
-    if(target == nullptr)
+    if(name_is(name, kLockName))
     {
-        MT_LOG_ERROR(kTag, "show_page: \"%s\" 没注册", (name != nullptr) ? name : "(null)");
-        return false;
+        return this->queue(RouteOp::LOCK);
     }
-    if(target == this->current_)
+    if(name_is(name, kSettingName))
     {
-        return true; /* 重复进当前页: 忽略, 不算失败 */
+        return this->queue(RouteOp::SETTING);
     }
-    return this->push_route(RouteOp::SHOW, target);
+    MT_LOG_ERROR(kTag, "show_page: \"%s\" 不认识", (name != nullptr) ? name : "(null)");
+    return false;
 }
 
 bool App::back()
 {
-    if(this->current_ == nullptr)
+    if(this->current_ == RouteOp::NONE)
     {
         return false; /* 本来就没页面, 回无可回 */
     }
-    return this->push_route(RouteOp::BACK, nullptr);
+    return this->queue(RouteOp::BACK);
 }
 
 bool App::reset_to(const char* name)
 {
-    Page* target = this->page_of(name);
-    if(target == nullptr)
-    {
-        MT_LOG_ERROR(kTag, "reset_to: \"%s\" 没注册", (name != nullptr) ? name : "(null)");
-        return false;
-    }
-    return this->push_route(RouteOp::RESET, target);
+    return this->show_page(name);
 }
 
-bool App::push_route(RouteOp op, Page* target)
+bool App::queue(RouteOp op)
 {
-    if(this->pending_.op_ != RouteOp::NONE)
+    if(this->pending_ != RouteOp::NONE)
     {
-        MT_LOG_WARN(kTag, "route override: 待执行的请求被顶掉, target=\"%s\"",
-                    (this->pending_.target_ != nullptr) ? this->pending_.target_->name() : "(back)");
+        MT_LOG_WARN(kTag, "route override: 待执行的请求被顶掉 (old=%u, new=%u)",
+                    static_cast<unsigned>(this->pending_), static_cast<unsigned>(op));
     }
-    this->pending_.op_ = op;
-    this->pending_.target_ = target;
+    this->pending_ = op;
     return true;
 }
 
@@ -204,41 +156,12 @@ bool App::push_route(RouteOp op, Page* target)
 
 void App::tick()
 {
-    /* 先执行攒下的换页请求: 它们来自上一帧的事件回调/enter/exit, 那时删控件树不安全 */
-    this->flush_route();
-
-    Page* page = this->current_;
-    if(page == nullptr)
+    /* 执行攒下的换页请求: 它们来自上一帧的事件/定时器回调, 那时删控件树不安全 */
+    const RouteOp op = this->pending_;
+    this->pending_ = RouteOp::NONE;
+    if(op != RouteOp::NONE)
     {
-        return;
-    }
-
-    page->tick();
-
-    /* 页面自己宣告完成 → 由这里收尾(回上一页), 而不是页面在事件回调里删自己 */
-    if(page->is_finished())
-    {
-        MT_LOG_INFO(kTag, "page \"%s\" finished", page->name());
-        this->back();
-        this->flush_route();
-    }
-}
-
-void App::flush_route()
-{
-    for(std::size_t hop = 0U; this->pending_.op_ != RouteOp::NONE; ++hop)
-    {
-        if(hop >= kRouteChainMax)
-        {
-            MT_LOG_ERROR(kTag, "route chain over %u hops, pending dropped (页面在 enter/exit 里互相跳?)",
-                         static_cast<unsigned>(kRouteChainMax));
-            this->pending_ = RouteRequest{};
-            return;
-        }
-
-        const RouteRequest req = this->pending_;
-        this->pending_ = RouteRequest{}; /* 先清再执行: 执行期间新提的请求才不会被就地吃掉 */
-        this->apply_route(req.op_, req.target_);
+        this->apply(op);
     }
 }
 
@@ -246,129 +169,74 @@ void App::flush_route()
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 // 换页执行
 
-void App::close_page(Page* page)
+void App::close_page()
 {
-    if(page == nullptr)
+    /* 先删页面容器 (连同整棵控件树), 再让内容对象收尾 (撤定时器/复原桌面图标/复位样式) */
+    this->page_.reset();
+    this->lock_view_.reset();
+    this->setting_view_.reset();
+    this->current_ = RouteOp::NONE;
+}
+
+void App::open_page(RouteOp op)
+{
+    this->close_page();
+
+    this->page_.emplace(nullptr, true); /* 一级页: 挂全局根, 可见 */
+    if(!this->page_->is_valid())
     {
+        MT_LOG_ERROR(kTag, "page create failed (无 root / 槽位满)");
+        this->page_.reset();
         return;
     }
-    if(page->quit_mode() == PageQuit::HIDE)
+
+    lv_obj_t* parent = this->page_->get_page();
+    strip_page_style(parent);
+
+    if(op == RouteOp::LOCK)
     {
-        page->hide(); /* 树留着, 下次 enter 复用 */
+        this->lock_view_.emplace(*this, parent);
+        this->current_ = RouteOp::LOCK;
     }
     else
     {
-        page->exit();
+        this->setting_view_.emplace(*this, parent);
+        this->current_ = RouteOp::SETTING;
     }
+    MT_LOG_INFO(kTag, "page \"%s\" in", (op == RouteOp::LOCK) ? kLockName : kSettingName);
 }
 
-void App::close_current()
-{
-    Page* old = this->current_;
-    if(old == nullptr)
-    {
-        return;
-    }
-
-    /* 先摘再收场: 页面在 hide/exit 里再发起换页也不会撞到自己 */
-    this->current_ = nullptr;
-    close_page(old);
-}
-
-std::size_t App::stack_index_of(const Page* target) const
-{
-    for(std::size_t i = 0U; i < this->stack_.size(); ++i)
-    {
-        if(this->stack_[i] == target)
-        {
-            return i;
-        }
-    }
-    return kNoSlot;
-}
-
-bool App::apply_route(RouteOp op, Page* target)
+void App::apply(RouteOp op)
 {
     if(op == RouteOp::BACK)
     {
-        Page* const gone = this->current_;
-        this->close_current();
-
-        if((!this->stack_.empty()) && (this->stack_.back() == gone))
+        /* 设置页回锁屏; 锁屏回桌面 (只剩外壳) */
+        if(this->current_ == RouteOp::SETTING)
         {
-            this->stack_.pop_back(); /* 弹掉自己 */
+            this->open_page(RouteOp::LOCK);
         }
-
-        if(this->stack_.empty())
+        else
         {
-            MT_LOG_INFO(kTag, "stack empty, back to shell only");
-            return true;
+            this->close_page();
+            MT_LOG_INFO(kTag, "page closed, back to shell only");
         }
-
-        Page* page = this->stack_.back();
-        this->current_ = page;
-        page->enter(this->desktop_.get_screen());
-        MT_LOG_INFO(kTag, "back to \"%s\" (depth=%u)", page->name(), static_cast<unsigned>(this->stack_.size()));
-        return true;
+        return;
     }
 
-    if(target == nullptr)
+    this->open_page(op);
+}
+
+const char* App::current_page_name() const
+{
+    if(this->current_ == RouteOp::LOCK)
     {
-        MT_LOG_ERROR(kTag, "route target 为空, 丢弃");
-        return false;
+        return kLockName;
     }
-
-    /* 收场一律按各自 quit_mode (HIDE 只隐藏, 之后 show_page 还能复用那棵树):
-       弹栈/清栈清的是"导航历史", 不是控件树 */
-    if(op == RouteOp::RESET)
+    if(this->current_ == RouteOp::SETTING)
     {
-        for(std::size_t i = this->stack_.size(); i > 0U; --i)
-        {
-            if(this->stack_[i - 1U] != target && this->stack_[i - 1U] != this->current_)
-            {
-                close_page(this->stack_[i - 1U]);
-            }
-            this->stack_.pop_back();
-        }
+        return kSettingName;
     }
-    else
-    {
-        /* 目标已经在栈里 = 这次是"回退到它那层", 不是再压一遍 */
-        const std::size_t found = this->stack_index_of(target);
-        if(found != kNoSlot)
-        {
-            for(std::size_t i = this->stack_.size(); i > (found + 1U); --i)
-            {
-                if(this->stack_[i - 1U] != this->current_)
-                {
-                    close_page(this->stack_[i - 1U]);
-                }
-                this->stack_.pop_back();
-            }
-        }
-        else if(this->stack_.full())
-        {
-            MT_LOG_ERROR(kTag, "stack full (%u), show_page \"%s\" rejected",
-                         static_cast<unsigned>(kStackDepth), target->name());
-            return false;
-        }
-    }
-
-    if(this->current_ != target)
-    {
-        this->close_current();
-    }
-
-    if(this->stack_.empty() || (this->stack_.back() != target))
-    {
-        this->stack_.push_back(target); /* 满了上面已挡掉, 这里不会越界 */
-    }
-
-    this->current_ = target;
-    target->enter(this->desktop_.get_screen());
-    MT_LOG_INFO(kTag, "page \"%s\" in, op=%s depth=%u", target->name(),
-                (op == RouteOp::RESET) ? "reset" : "show", static_cast<unsigned>(this->stack_.size()));
-    return true;
+    return "(none)";
 }
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */

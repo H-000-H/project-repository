@@ -18,16 +18,6 @@ constexpr std::int32_t kLayoutGap = 4;
 constexpr std::int32_t kLayoutPad = 4;
 
 /**
- * @brief 同时存在的布局上限（约等于最多同时开几个应用）
- *
- * 超出的构造直接不建树，`is_built()` 返回 false。页面变多或单页变重就调小，
- * 别指望靠它兜住 —— 它只是防"忘了数"。它只是容量，槽位占用由另一张 32 位位图记，所以最大 32。
- *
- * TODO: page那边的
- */
-constexpr std::uint8_t kMaxPageLayouts = 4;
-
-/**
  * @enum Region
  * @brief 可选创建的页面区域，可按位组合；构造时未启用的区域不会被创建。
  */
@@ -68,6 +58,17 @@ constexpr bool has_region(Region set, Region region) noexcept
  *   │         │      footer_        │   │         │      footer_        │
  *   └─────────┴─────────────────────┘   └─────────┴─────────────────────┘
  *   模式 1：左侧主导航+顶部次级标签页      模式 2：顶部主导航+左侧次级菜单
+ *
+ *   ┌───────────────────────────────┐
+ *   │          top_bar_             │
+ *   ├─────────────────────┬─────────┤
+ *   │  secondary_nav_     │ primary │
+ *   ├─────────────────────┤  _nav_  │
+ *   │     content_        │         │
+ *   ├─────────────────────┤         │
+ *   │      footer_        │         │
+ *   └─────────────────────┴─────────┘
+ *   模式 3：左侧工作区+右侧主导航
  *   top_bar_：默认主界面顶栏（界面可选顶栏），不需要时隐藏，主区自动占满
  * @endcode
  */
@@ -80,32 +81,52 @@ public:
      */
     enum class LayoutMode
     {
-        LeftNavTopTabs,   /* 左侧主导航侧边栏 + 右侧面板，面板顶部为次级标签页 */
-        TopNavLeftSubmenu /* 顶部主导航栏 + 下方面板，面板左侧为次级菜单 */
+        LeftNavTopTabs,    /* 左侧主导航侧边栏 + 右侧面板，面板顶部为次级标签页 */
+        TopNavLeftSubmenu, /* 顶部主导航栏 + 下方面板，面板左侧为次级菜单 */
+        PrimaryRight       /* 右侧主导航侧边栏 + 左侧面板，面板顶部为次级标签页 */
     };
+
+    /**
+     * @brief 构造参数
+     */
+    struct Config
+    {
+        Region     regions     = Region::All;               /**< 启用哪些区域 */
+        LayoutMode mode        = LayoutMode::LeftNavTopTabs; /**< 初始排布模式 */
+        bool       own_widgets = true;                      /**< true = 换下来的旧控件由本布局删除;
+                                                                 false = 交还页面, 挂成布局根的兄弟节点 */
+    };
+
+    /**
+     * @brief 只建布局树, 不拥有生命周期
+     * @param config 区域 / 模式 / 主控件归属
+     * @param parent 挂载的 LVGL 父对象 (非拥有)
+     * @note 树的生死归 parent (通常是 PageManage 的页面); 本类析构不删任何控件
+     * @note 本对象生命周期必须 ≤ 页面; 页面先删则这里的句柄全部失效
+     * @note parent 为空时不建树，`is_built()` 返回 false
+     */
+    PageLayout(const Config& config, lv_obj_t* parent);
 
     /**
      * @brief 搭建布局容器树
      * @param regions 需要启用的区域（没传进来的不会创建对象，省内存）
-     * @param parent  挂载的 LVGL 父对象
+     * @param parent  挂载的 LVGL 父对象 (非拥有)
      * @param mode    初始排布模式，默认左导航 + 顶标签
-     * @note 已达 kMaxPageLayouts 时不建树，`is_built()` 返回 false。
+     * @note 等同 Config{regions, mode, true}
      */
     PageLayout(Region regions, lv_obj_t* parent, LayoutMode mode = LayoutMode::LeftNavTopTabs);
-    ~PageLayout();
+
+    /**
+     * @brief 便捷构造：启用全部区域。
+     */
+    explicit PageLayout(lv_obj_t* parent, LayoutMode mode = LayoutMode::LeftNavTopTabs);
+
+    ~PageLayout() = default;
 
     PageLayout(const PageLayout&) = delete;
     PageLayout& operator=(const PageLayout&) = delete;
-
-    /**
-     * @brief 移动构造：接管对方的树，对方变空壳。
-     */
-    PageLayout(PageLayout&& other) noexcept;
-
-    /**
-     * @brief 移动赋值：先拆自己的，再接管对方的。
-     */
-    PageLayout& operator=(PageLayout&& other) noexcept;
+    PageLayout(PageLayout&&) = delete;
+    PageLayout& operator=(PageLayout&&) = delete;
 
     /**
      * @brief 查询指定区域是否在构造时启用。
@@ -123,7 +144,7 @@ public:
     LayoutMode layout_mode() const noexcept { return layout_mode_; }
 
     /**
-     * @brief 在两种导航布局之间切换；区域内的控件会被保留，不会重建。
+     * @brief 在三种导航布局之间切换；区域内的控件会被保留，不会重建。
      * @param mode 目标布局模式。
      */
     void set_layout_mode(LayoutMode mode);
@@ -179,40 +200,32 @@ public:
     void set_region_visible(Region region, bool visible);
 
     /**
-     * @brief 整棵树的根容器。
+     * @name 区域主控件设置接口
+     * @brief 向每个区域放置一个主控件；重复调用会替换旧控件。
+     * @note 传入的控件会被重新挂到对应区域容器下，所有权归本布局；
+     *       被替换下来的旧控件走 lv_obj_delete()。
+     * @note 传 nullptr 表示清空并隐藏该区域，空间由相邻区域自动占用。
      */
-    lv_obj_t* get_root() const { return root_; }
-
-    /**
-     * @name 静态池接口
-     * @brief 对象活在静态区里，靠 placement new 构造，全程不碰堆。
-     * @note 池容量是 kMaxPageLayouts，槽位由一张 32 位位图记，所以最多 32 个。
-     */
-    static PageLayout* create(Region regions, lv_obj_t* parent, LayoutMode mode = LayoutMode::LeftNavTopTabs);
-    static void        destroy(PageLayout* layout);
-
-    /**
-     * @brief 当前有几个布局还活着（含直构的）。
-     */
-    static std::uint8_t live_count() noexcept;
-
-    /**
-     * @brief 池里已经被占的槽数。
-     */
-    static std::uint8_t pool_used() noexcept;
+    void set_top_bar_widget(lv_obj_t* w);
+    void set_primary_nav_widget(lv_obj_t* w);
+    void set_secondary_nav_widget(lv_obj_t* w);
+    void set_content_widget(lv_obj_t* w);
+    void set_footer_widget(lv_obj_t* w);
     /** @} */
 
     /**
-     * @brief 拆树，清成未建状态；析构里自动调。
+     * @brief 整棵树的根容器 (非拥有, 生死归页面)。
      */
-    void destroy_root();
+    lv_obj_t* get_root() const { return root_; }
+
 private:
     void      rebuild_layout();
     lv_obj_t* region_obj(Region region) const;
-    void      release_all();
+    void      replace_widget(lv_obj_t*& slot, lv_obj_t* region, lv_obj_t* w, bool grow);
 
     Region     regions_ = Region::None;
     LayoutMode layout_mode_ = LayoutMode::LeftNavTopTabs;
+    bool       own_widgets_ = true; // 换下来的旧控件是否由本布局删除
 
     /* 结构布局层（切换布局模式时只改方向） */
     lv_obj_t* root_ = nullptr;      /* 外层纵向布局：顶栏在上，主区在下 */
@@ -226,6 +239,13 @@ private:
     lv_obj_t* secondary_nav_ = nullptr;
     lv_obj_t* content_ = nullptr;
     lv_obj_t* footer_ = nullptr;
+
+    /* set_*_widget() 当前放置的主控件 */
+    lv_obj_t* top_bar_widget_ = nullptr;
+    lv_obj_t* primary_nav_widget_ = nullptr;
+    lv_obj_t* secondary_nav_widget_ = nullptr;
+    lv_obj_t* content_widget_ = nullptr;
+    lv_obj_t* footer_widget_ = nullptr;
 };
 
 } // namespace ui

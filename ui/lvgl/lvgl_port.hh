@@ -1,363 +1,204 @@
 /**
  * @file lvgl_port.hh
  * @author H-000-H
- * @brief LVGL(v9) 屏适配: 单例 + 自带绘制缓冲, Init() 一次拉起整块屏
- * @note 应用层只填模板参并调 Init(); 刷屏: flush_cb → 填 arg_ → DISPLAY_CMD_FLUSH → 驱动,
- *       结尾必须 lv_display_flush_ready, 否则界面卡死
+ * @brief LVGL(v9) 屏适配: 设备/窗口/刷屏 + LVGL display 一体
+ * @note 只持有缓冲指针, 内存由顶层在 lv_init/构造之前建好 (静态数组, 零堆);
+ *       类不分配也不释放缓冲
+ *
+ * @par 完整路线
+ * 1. 顶层 (main / UiTask 构造, 早于 lv_init 与构造):
+ *    - 建静态绘制缓冲 (单缓冲一块; 双缓冲两块)
+ *    - 把 buffer / buffer_alt 指针填进 Config 再构造本类
+ * 2. 构造 → init():
+ *    - device_find_by_label(label) → device_open
+ *    - device_ioctl(DISPLAY_CMD_GET_INFO) 取 width / height / format
+ *      —— 分辨率唯一真值源是驱动, UI 层不写死
+ *    - 校验 format 与 Config::color_format 一致, 不一致 → MINI_ERR_NOTSUPP
+ *    - set_window(0, 0, w-1, h-1)
+ *    - slice_bytes(): 整屏 / occupy, 4 字节对齐, 上限 = buffer_bytes
+ *    - lv_init() + lv_tick_set_cb(mini_time_ms) (未初始化才做)
+ *    - lv_display_create(w, h) → set_user_data(this) / color_format /
+ *      flush_cb / buffers → 首个 display 设为默认
+ *    - 任一步失败: 关设备回滚并返回错误码, 可再调 init() 重试
+ * 3. 运行期刷屏:
+ *    - LVGL 渲染 → flush_entry(静态回调)
+ *    - lv_display_get_user_data() 找回 this → flush_frame
+ *    - 屏内坐标 + 窗口偏移 → display_draw_arg
+ *    - device_ioctl(DISPLAY_CMD_FLUSH) → 面板驱动
+ *    - 结尾必须 lv_display_flush_ready(), 否则界面卡死
+ * 4. apply_window(): 运行期改窗口 → 重算 slice → set_resolution + set_buffers
+ *    → invalidate 屏幕 (只能在 UI 任务、非刷屏回调里调)
+ * 5. 析构: lv_display_delete + device_close; 绘制缓冲归顶层, 本类不释放
+ *
+ * @code
+ * // 顶层 (UiTask 构造前), 单缓冲示例:
+ * alignas(4) std::uint8_t lcd_buf[ui::kFlushBufferBytes];
+ * ui::LvglPort port({
+ *     .device_label = "st7789",
+ *     .buffer       = lcd_buf,
+ *     .buffer_bytes = sizeof(lcd_buf),
+ * });
+ * @endcode
  * @copyright SPDX-License-Identifier: Apache-2.0
  */
 #ifndef LVGL_PORT_HPP
 #define LVGL_PORT_HPP
-#include "compiler_compat.h"
 #include "device.h"
-#include "display_base.hh"
 #include "display_drv.h"
-#include "mini_time.h"
-#include "status.h"
-#include "system_log.h"
 #include "lvgl.h"
-#include <etl/array.h>
 #include <cstddef>
 #include <cstdint>
 
 namespace ui
 {
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-// 单块绘制缓冲默认容量: 240x320 RGB565 分 10 块刷 = 15360B, 取 16KB
-inline constexpr std::uint32_t kDefaultFlushBufferBytes = 16384U;
+/* ---------------- 常量 ---------------- */
+inline constexpr const char* kTag = "display";
 
-// 依赖模板参的 false: 让 static_assert 只在实例化时才对
-template <lv_color_format_t cf>
-inline constexpr bool kNoLvglFormatTraits = false;
+// 单块绘制缓冲固定容量: 240x320 RGB565 分 10 块刷 = 15360B, 取 16KB
+inline constexpr std::uint32_t kFlushBufferBytes = 16384U;
 
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-// LVGL 色号 → (位宽, 驱动格式, 渲染模式); 没特化的色号 = 不支持
-template <lv_color_format_t cf>
-struct LvglFormatTraits
-{
-    static_assert(kNoLvglFormatTraits<cf>,
-                  "unsupported lv_color_format_t: 目前只支持 RGB565 / RGB565_SWAPPED / I1 / A1");
-};
-
-// RGB565: 16bpp, PARTIAL 分块刷
-template <>
-struct LvglFormatTraits<LV_COLOR_FORMAT_RGB565>
-{
-    static constexpr std::uint8_t             bpp = LV_COLOR_FORMAT_GET_BPP(LV_COLOR_FORMAT_RGB565);
-    static constexpr std::uint8_t             driver_format = DISPLAY_FMT_RGB565;
-    static constexpr lv_display_render_mode_t mode = LV_DISPLAY_RENDER_MODE_PARTIAL;
-};
-
-// 只差 LVGL 侧字节序
-template <>
-struct LvglFormatTraits<LV_COLOR_FORMAT_RGB565_SWAPPED> : LvglFormatTraits<LV_COLOR_FORMAT_RGB565>
-{
-};
-
-// 1bpp 单色: 驱动只支持全屏刷
-template <>
-struct LvglFormatTraits<LV_COLOR_FORMAT_I1>
-{
-    static constexpr std::uint8_t             bpp = LV_COLOR_FORMAT_GET_BPP(LV_COLOR_FORMAT_I1);
-    static constexpr std::uint8_t             driver_format = DISPLAY_FMT_MONO_1BPP;
-    static constexpr lv_display_render_mode_t mode = LV_DISPLAY_RENDER_MODE_FULL;
-};
-
-template <>
-struct LvglFormatTraits<LV_COLOR_FORMAT_A1> : LvglFormatTraits<LV_COLOR_FORMAT_I1>
-{
-};
-
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-/* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /**
- * @brief 屏适配
- * @tparam cf 色号 @tparam id 第几块屏 @tparam buffer_bytes 单块缓冲容量(字节)
- * @tparam double_buffer 双缓冲(该实例化 BSS 翻倍)
- * @note 构造私有: 唯一入口 get_instance(), 否则同 id 会有两个对象而回调只找单例
+ * @brief LVGL 屏适配
  */
-template <lv_color_format_t cf = LV_COLOR_FORMAT_RGB565_SWAPPED, std::uint8_t id = 0U,
-          std::uint32_t buffer_bytes = kDefaultFlushBufferBytes, bool double_buffer = false>
-class LvglPort : public DisplayBase<LvglFormatTraits<cf>::bpp, ::display_draw_arg, id>
+class LvglPort
 {
 public:
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    using Base = DisplayBase<LvglFormatTraits<cf>::bpp, ::display_draw_arg, id>;
-    using DeviceArg = ::display_draw_arg;
-
-    static constexpr lv_color_format_t        kColorFormat = cf;
-    static constexpr lv_display_render_mode_t kRenderMode = LvglFormatTraits<cf>::mode;
-    static constexpr std::uint8_t             kDriverFormat = LvglFormatTraits<cf>::driver_format;
-
-    static_assert(buffer_bytes >= 4U, "绘制缓冲至少要 4 字节, 否则单帧长度算不出来");
-
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    // 唯一入口: 首调构造单例, 之后再调只取用; label=DTS label, occupy=整屏分几块刷
-    static LvglPort& get_instance(const char* device_label, std::uint16_t occupy = 1U)
+    /* ---------------- 配置 ---------------- */
+    struct Config
     {
-        static LvglPort s_instance(device_label, occupy);
-        self() = &s_instance;
-        return s_instance;
-    }
+        const char*       device_label     = nullptr;                 /**< 显示设备 label */
+        lv_color_format_t color_format     = LV_COLOR_FORMAT_RGB565; /**< LVGL 像素格式 */
+        std::uint8_t*     buffer           = nullptr;                 /**< 绘制缓冲 (必需, 顶层建) */
+        std::uint8_t*     buffer_alt       = nullptr;                 /**< 第二块缓冲 (非空 = 双缓冲) */
+        std::uint32_t     buffer_bytes     = kFlushBufferBytes;       /**< 每块缓冲字节数 */
+        std::uint16_t     occupy           = 1U;                      /**< 整屏分几块刷 (0 → 1) */
+        std::uint32_t     flush_timeout_ms = 0U;                      /**< 刷新超时 ms (0 = 驱动默认) */
+        void (*lock_fn)()                  = nullptr;                 /**< 加锁钩子 (空 = 不加锁) */
+        void (*unlock_fn)()                = nullptr;                 /**< 解锁钩子 (空 = 不加锁) */
+    };
 
-    // 不给参数时取实例
-    static LvglPort& instance() { return *self(); }
-
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    // 拉起整块屏: 开设备 + 要窗口 + 建 display + 挂回调 + 交缓冲; 幂等, 失败回滚
-    int Init()
-    {
-        if(disp != nullptr)
-        {
-            return MINI_OK;
-        }
-
-        int ret = Open();
-        if(ret != MINI_OK)
-        {
-            return ret;
-        }
-
-        const std::uint32_t slice = SliceBytes();
-        if(slice == 0U)
-        {
-            MINI_IGNORE_RESULT(device_close(this->device_ptr_));
-            return MINI_ERR_NOTSUPP;
-        }
-        flush_buffer_size_ = slice;
-
-        if(!lv_is_initialized())
-        {
-            lv_init();
-            lv_tick_set_cb(mini_time_ms);
-        }
-
-        disp = lv_display_create(static_cast<int32_t>(this->Width()), static_cast<int32_t>(this->Height()));
-        if(disp == nullptr)
-        {
-            MT_LOG_ERROR(kTag, "lv_display_create failed (LV_MEM_SIZE 不够?)");
-            MINI_IGNORE_RESULT(device_close(this->device_ptr_));
-            return MINI_ERR_NOMEM;
-        }
-
-        lv_display_set_color_format(disp, kColorFormat);
-        lv_display_set_flush_cb(disp, FlushEntry);
-        lv_display_set_buffers(disp, flush_buffer_.data(), double_buffer ? secondary_.data() : nullptr, slice,
-                               kRenderMode);
-        if(lv_display_get_default() == nullptr)
-        {
-            lv_display_set_default(disp);
-        }
-
-        MT_LOG_INFO(kTag, "id=%u display ready: %ux%u fmt=%u slice=%uB", static_cast<unsigned>(id),
-                    static_cast<unsigned>(this->Width()), static_cast<unsigned>(this->Height()),
-                    static_cast<unsigned>(kDriverFormat), static_cast<unsigned>(slice));
-        return MINI_OK;
-    }
-
-    /**
-     * @brief 运行期改窗口: 重算单帧长度 + 通知 LVGL 新分辨率/缓冲
-     * @return MINI_ERR_INVAL 窗口非法; MINI_ERR_NOTSUPP 缓冲装不下
-     * @note 只能在 UI 线程、非刷屏回调里调(换缓冲时那块内存正被 LVGL 用); 没建屏时只记窗口
-     */
-    int ApplyWindow(std::uint16_t x1, std::uint16_t y1, std::uint16_t x2, std::uint16_t y2)
-    {
-        if(!this->SetWindow(x1, y1, x2, y2))
-        {
-            return MINI_ERR_INVAL;
-        }
-
-        const std::uint32_t slice = SliceBytes();
-        if(slice == 0U)
-        {
-            return MINI_ERR_NOTSUPP;
-        }
-        flush_buffer_size_ = slice;
-
-        if(disp == nullptr)
-        {
-            return MINI_OK;
-        }
-
-        lv_display_set_resolution(disp, static_cast<int32_t>(this->Width()), static_cast<int32_t>(this->Height()));
-        lv_display_set_buffers(disp, flush_buffer_.data(), double_buffer ? secondary_.data() : nullptr, slice,
-                               kRenderMode);
-        lv_obj_invalidate(lv_display_get_screen_active(disp)); /* 新分辨率下让 LVGL 重排 root */
-
-        MT_LOG_INFO(kTag, "id=%u window -> %ux%u slice=%uB", static_cast<unsigned>(id),
-                    static_cast<unsigned>(this->Width()), static_cast<unsigned>(this->Height()),
-                    static_cast<unsigned>(slice));
-        return MINI_OK;
-    }
-
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    // LVGL flush 入口(Init 里挂上): 结尾必须 flush_ready, 否则界面卡死
-    static void FlushEntry(lv_display_t* display, const lv_area_t* area, uint8_t* px_map)
-    {
-        LvglPort* s = self();
-        if(s == nullptr)
-        {
-            MT_LOG_ERROR(kTag, "flush: id=%u 还没 get_instance()", static_cast<unsigned>(id));
-        }
-        else
-        {
-            MINI_IGNORE_RESULT(s->LvglFlushCallback(display, area, px_map));
-        }
-        lv_display_flush_ready(display);
-    }
-
-    // 每帧: 填 arg_ 交给换屏实现
-    int LvglFlushCallback(lv_display_t* display, const lv_area_t* area, uint8_t* px_map)
-    {
-        (void)display;
-
-        this->arg_ = DeviceArg{};
-        /* 屏内坐标 → 面板绝对坐标 */
-        this->arg_.x = static_cast<int16_t>(this->x_start_ + area->x1);
-        this->arg_.y = static_cast<int16_t>(this->y_start_ + area->y1);
-        this->arg_.w = static_cast<int16_t>(area->x2 - area->x1 + 1);
-        this->arg_.h = static_cast<int16_t>(area->y2 - area->y1 + 1);
-        this->arg_.format = kDriverFormat;
-        this->arg_.data = px_map;
-
-        return this->flush([](struct device* dev, DeviceArg& a, std::uint32_t timeout) -> int
-                           {
-                const int ret = device_ioctl(dev, DISPLAY_CMD_FLUSH, &a, sizeof(a), timeout);
-                if (ret != MINI_OK)
-                {
-                    MT_LOG_ERROR(kTag, "flush %d,%d %dx%d failed: %d", static_cast<int>(a.x), static_cast<int>(a.y),
-                                 static_cast<int>(a.w), static_cast<int>(a.h), ret);
-                }
-                return ret; }, this->arg_);
-    }
-
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    lv_display_t* disp = nullptr; // LVGL display (Init 里建)
-private:
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    LvglPort(const char* device_label, std::uint16_t occupy)
-        : Base(device_label), occupy_((occupy == 0U) ? 1U : occupy)
-    {
-    }
-    ~LvglPort() = default;
+    /* ---------------- 构造 / 析构 ---------------- */
+    explicit LvglPort(const Config& config); // 构造即初始化; 失败只记日志, 可再调 init()
+    ~LvglPort();
 
     LvglPort(const LvglPort&) = delete;
     LvglPort& operator=(const LvglPort&) = delete;
     LvglPort(LvglPort&&) = delete;
     LvglPort& operator=(LvglPort&&) = delete;
 
-    // 单例指针 (回调里取)
-    static LvglPort*& self()
+    /* ---------------- UI 锁 ---------------- */
+    void lock() noexcept;   // 调 Config::lock_fn (空则跳过)
+    void unlock() noexcept; // 调 Config::unlock_fn (空则跳过)
+
+    // 作用域锁: 构造加锁, 析构解锁
+    class LockGuard
     {
-        static LvglPort* s_self = nullptr;
-        return s_self;
-    }
+    public:
+        explicit LockGuard(LvglPort& port) noexcept
+            : port_(port)
+        {
+            port_.lock();
+        }
+        ~LockGuard() noexcept { port_.unlock(); }
 
-    // 开设备 + 向驱动要窗口 (只给 Init 用, 免得出现"开了但没建屏"的半状态)
-    int Open()
-    {
-        if(opened_)
-        {
-            return MINI_OK;
-        }
-        if(this->device_ptr_ == nullptr)
-        {
-            MT_LOG_ERROR(kTag, "panel device is null (label 没查到, 构造时已报过)");
-            return MINI_ERR_INVAL;
-        }
+        LockGuard(const LockGuard&) = delete;
+        LockGuard& operator=(const LockGuard&) = delete;
+    private:
+        LvglPort& port_;
+    };
 
-        int ret = device_open(this->device_ptr_, nullptr);
-        if(ret != MINI_OK)
-        {
-            MT_LOG_ERROR(kTag, "panel open failed: %d", ret);
-            return ret;
-        }
-
-        struct display_info_arg info = {0};
-        ret = device_ioctl(this->device_ptr_, DISPLAY_CMD_GET_INFO, &info, sizeof(info), 0);
-        if(ret != MINI_OK)
-        {
-            MT_LOG_ERROR(kTag, "GET_INFO failed: %d", ret);
-            MINI_IGNORE_RESULT(device_close(this->device_ptr_));
-            return ret;
-        }
-        if((info.format != kDriverFormat) || (info.width == 0U) || (info.height == 0U))
-        {
-            MT_LOG_ERROR(kTag, "panel not usable: fmt=%u %ux%u (port fmt=%u)", static_cast<unsigned>(info.format),
-                         static_cast<unsigned>(info.width), static_cast<unsigned>(info.height),
-                         static_cast<unsigned>(kDriverFormat));
-            MINI_IGNORE_RESULT(device_close(this->device_ptr_));
-            return MINI_ERR_NOTSUPP;
-        }
-
-        /* 窗口真值源 = 驱动(DTS), 代码里不写分辨率 */
-        if(!this->SetWindow(0U, 0U, static_cast<std::uint16_t>(info.width - 1U),
-                            static_cast<std::uint16_t>(info.height - 1U)))
-        {
-            MINI_IGNORE_RESULT(device_close(this->device_ptr_));
-            return MINI_ERR_INVAL;
-        }
-
-        opened_ = true;
-        MT_LOG_INFO(kTag, "id=%u panel %ux%u opened", static_cast<unsigned>(id), static_cast<unsigned>(this->Width()),
-                    static_cast<unsigned>(this->Height()));
-        return MINI_OK;
-    }
+    /* ---------------- 初始化 / 窗口 ---------------- */
+    /**
+     * @brief 拉起整块屏: 开设备 + 要窗口 + 建 display + 挂回调 + 交缓冲
+     * @note 幂等; 失败回滚
+     */
+    int init();
 
     /**
-     * @brief 单帧长度: 全屏刷=整屏, 分块刷=整屏/occupy, 4 字节对齐
+     * @brief 运行期改窗口: 重算单帧长度 + 通知 LVGL 新分辨率/缓冲
+     * @return MINI_ERR_INVAL 窗口非法; MINI_ERR_NOTSUPP 缓冲装不下
+     * @note 只能在 UI 任务、非刷屏回调里调
+     */
+    int apply_window(std::uint16_t x1, std::uint16_t y1, std::uint16_t x2, std::uint16_t y2);
+
+    /* ---------------- 运行 ---------------- */
+    // UI 循环单步: 加锁 → lv_timer_handler → 解锁; 返回下次间隔 ms
+    std::uint32_t handle() noexcept;
+
+    /* ---------------- 查询 ---------------- */
+    lv_display_t* display() const { return disp_; }
+
+    // 窗口宽
+    std::uint16_t width() const { return static_cast<std::uint16_t>(x_end_ - x_start_ + 1U); }
+
+    // 窗口高
+    std::uint16_t height() const { return static_cast<std::uint16_t>(y_end_ - y_start_ + 1U); }
+
+private:
+    /* ---------------- 内部类型 ---------------- */
+    /** @brief 色号 → (位宽 / 驱动格式 / 渲染模式); valid = false 表示不支持 */
+    struct FormatInfo
+    {
+        lv_color_format_t        color_format  = LV_COLOR_FORMAT_RGB565;
+        std::uint8_t             bpp           = 0U;
+        std::uint8_t             driver_format = 0U;
+        lv_display_render_mode_t render_mode   = LV_DISPLAY_RENDER_MODE_PARTIAL;
+        bool                     valid         = false;
+    };
+
+    static FormatInfo format_info(lv_color_format_t cf);
+
+    /* ---------------- 内部实现 ---------------- */
+    /**
+     * @brief 设面板窗口(闭区间, 绝对坐标): 内部排序 + 校验
+     * @return false = 非法, 成员保持原值
+     */
+    bool set_window(std::uint16_t x1, std::uint16_t y1, std::uint16_t x2, std::uint16_t y2);
+
+    // 整屏字节数 (位宽 < 8 时向上取整)
+    std::size_t capacity_bytes() const;
+
+    // 开设备 + 向驱动要窗口 (只给 init 用, 免得出现"开了但没建屏"的半状态)
+    int open_panel();
+
+    /**
+     * @brief 单帧长度: 全屏刷 = 整屏, 分块刷 = 整屏 / occupy, 4 字节对齐
      * @return 0 = 全屏刷装不下(已打日志); 分块刷装不下只夹到容量, LVGL 自己拆帧
      */
-    std::uint32_t SliceBytes() const
-    {
-        const std::size_t raw = (kRenderMode == LV_DISPLAY_RENDER_MODE_FULL)
-                                    ? this->CapacityBytes()
-                                    : (this->CapacityBytes() / occupy_);
-        const std::size_t per_slice = (raw + 3U) & ~static_cast<std::size_t>(3U);
+    std::uint32_t slice_bytes() const;
 
-        if(per_slice == 0U)
-        {
-            MT_LOG_ERROR(kTag, "bad window: slice=0 (window %ux%u)", static_cast<unsigned>(this->Width()),
-                         static_cast<unsigned>(this->Height()));
-            return 0U;
-        }
+    // LVGL flush 入口(init 里挂上): 结尾必须 flush_ready, 否则界面卡死
+    static void flush_entry(lv_display_t* display, const lv_area_t* area, std::uint8_t* px_map);
 
-        if(kRenderMode == LV_DISPLAY_RENDER_MODE_FULL)
-        {
-            if(per_slice > buffer_bytes)
-            {
-                MT_LOG_ERROR(kTag, "FULL render needs %uB, buffer=%uB", static_cast<unsigned>(per_slice),
-                             static_cast<unsigned>(buffer_bytes));
-                return 0U;
-            }
-            return static_cast<std::uint32_t>(per_slice);
-        }
+    // 每帧: 填 arg_ → DISPLAY_CMD_FLUSH → 驱动
+    int flush_frame(lv_display_t* display, const lv_area_t* area, std::uint8_t* px_map);
 
-        if(per_slice > buffer_bytes)
-        {
-            MT_LOG_WARN(kTag, "slice %uB over buffer %uB (occupy=%u), clamped: 刷屏会变慢",
-                        static_cast<unsigned>(per_slice), static_cast<unsigned>(buffer_bytes),
-                        static_cast<unsigned>(occupy_));
-            return buffer_bytes;
-        }
-        return static_cast<std::uint32_t>(per_slice);
-    }
+    /* ---------------- 成员 ---------------- */
+    // 设备 / display
+    FormatInfo        format_            = {};                 // 色号解析结果
+    ::device*         device_ptr_        = nullptr;            // 面板 device
+    lv_display_t*     disp_              = nullptr;            // LVGL display (init 里建)
+    display_draw_arg  arg_               = {};                 // 每帧 ioctl 入参
 
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    std::uint16_t                                               occupy_ = 1U;            // 分块刷刷几块(全屏刷不看)
-    std::uint32_t                                               flush_buffer_size_ = 0U; // 单帧长度, Init 里算
-    etl::array<std::uint8_t, buffer_bytes>                      flush_buffer_{};         // 绘制缓冲
-    etl::array<std::uint8_t, double_buffer ? buffer_bytes : 1U> secondary_{};            // 第二块(双缓冲才参与)
-    bool                                                        opened_ = false;         // 是否已 open 并拿到窗口
+    // 窗口 (闭区间, 面板绝对坐标)
+    std::uint16_t     x_start_           = 0U;
+    std::uint16_t     y_start_           = 0U;
+    std::uint16_t     x_end_             = 0U;
+    std::uint16_t     y_end_             = 0U;
+
+    // 参数
+    std::uint8_t      color_depth_       = 16U;                // 像素位宽 bit
+    std::uint32_t     flush_timeout_ms_  = 0U;                 // 刷新超时 ms (0 = 驱动默认)
+    std::uint16_t     occupy_            = 1U;                 // 整屏分几块刷 (0 → 1)
+    std::uint32_t     slice_bytes_       = 0U;                 // 单帧长度, init 里算
+
+    // 状态 / 缓冲
+    bool              opened_            = false;              // 是否已 open 并拿到窗口
+    std::uint8_t*     buffer_            = nullptr;            // 绘制缓冲 (调用方提供)
+    std::uint8_t*     buffer_alt_        = nullptr;            // 第二块缓冲 (非空 = 双缓冲)
+    std::uint32_t     buffer_bytes_      = kFlushBufferBytes; // 每块缓冲字节数
+    void (*lock_fn_)()                   = nullptr;            // 加锁钩子 (空 = 不加锁)
+    void (*unlock_fn_)()                 = nullptr;            // 解锁钩子 (空 = 不加锁)
 };
 } // namespace ui
 

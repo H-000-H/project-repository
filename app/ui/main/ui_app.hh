@@ -1,22 +1,23 @@
 /**
  * @file ui_app.hh
  * @author H-000-H
- * @brief 一块屏的 UI 会话: 页表(运行期注册) + 返回栈 + 常驻外壳(桌面/顶栏) + 输入后端 + 每帧驱动
- * @note  "一块屏一个 App": 创建时必须拿到本屏 display, 不问全局要屏; indev 也不由本类建
- *        (不绑 display 就只作用在默认屏), 交给输入后端一起管。外壳只建一次。
- * @note  换页必须排队到 tick: 跳页动机常来自 LVGL 事件回调, 在回调里当场删控件树等于删掉
- *        LVGL 正在派发的那个对象 —— 崩溃。所以三个换页接口只写 pending, 到 tick 才动手。
+ * @brief 一块屏的 UI 会话: 主窗口 + 页面容器 + 常驻外壳(桌面/顶栏) + 输入后端 + 每帧驱动
+ * @note  页面体系换成"无继承"模型: MainWindow 拥有全局根, PageManage 拥有一个页面容器,
+ *        页面内容就是普通类 (构造时在容器下建控件, 删容器即回收)。本类不再有页表和 enter/exit。
+ * @note  换页必须排队到 tick: 跳页动机来自 LVGL 事件/定时器回调, 在回调里当场删控件树等于删掉
+ *        LVGL 正在派发的那个对象 —— 崩溃。所以换页接口只写 pending, 到 tick 才动手。
  * @copyright SPDX-License-Identifier: Apache-2.0
  */
 #ifndef UI_APP_HPP
 #define UI_APP_HPP
 #include "desktop.hh"
-#include "page.hh"
+#include "lock_screen.hh"
+#include "page-manage.hh"
+#include "setting_main.hh"
 #include "top_bar.hh"
 #include <cstddef>
 #include <cstdint>
-#include <etl/array.h>
-#include <etl/vector.h>
+#include <etl/optional.h>
 
 namespace ui
 {
@@ -29,10 +30,6 @@ class App
 public:
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    static constexpr std::size_t kPageSlotMax = 8U;   // 页表槽数上限 (静态内存)
-    static constexpr std::size_t kStackDepth = 4U;    // 返回栈最多几层 (含栈底)
-    static constexpr std::size_t kRouteChainMax = 4U; // 一次 tick 最多连着换几页
-
     App() = default;
     ~App() = default;
 
@@ -44,7 +41,7 @@ public:
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /**
-     * @brief 装输入后端 + 建桌面 + 建顶栏 (必须在 LVGL 初始化、display 建好之后调)
+     * @brief 装输入后端 + 建桌面 + 建全局根 + 建顶栏
      * @param[in] disp  lv_display_t* 本会话服务的 display (不能为空)
      * @param[in] input InputBackend& 输入后端, 本类不接管所有权
      * @return bool 全部就绪返回 true
@@ -61,42 +58,35 @@ public:
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /**
-     * @brief 注册一个页面到页表 (名字取 page.name())
-     * @param[in] page Page& 页面对象 (须长生命周期, 本类只存指针)
-     * @return bool 名字为空 / 名字重复 / 槽位满 返回 false
-     */
-    bool bind_page(Page& page);
-
-    /**
-     * @brief 前进到该名字的页 (当前页按 quit_mode 收场, 目标压栈)
-     * @param[in] name const char* 页面注册名
-     * @return bool 没注册返回 false
+     * @brief 前进到该名字的页 (旧页连同控件树一起收掉, 新页重建)
+     * @param[in] name const char* 页面名 ("lock" / "setting")
+     * @return bool 名字不认识返回 false
      */
     bool show_page(const char* name);
 
     /**
-     * @brief 回上一页; 栈里没别人时就地收掉, 只剩外壳
+     * @brief 回上一页; 设置页回锁屏, 锁屏回桌面 (只剩外壳)
      * @return bool 本来就没页面返回 false
      */
     bool back();
 
     /**
-     * @brief 清栈重开: 只清导航历史, 目标页当栈底
-     * @param[in] name const char* 页面注册名
-     * @return bool 没注册返回 false
+     * @brief 清栈重开: 单页面模型下与 show_page 等价
+     * @param[in] name const char* 页面名
+     * @return bool 名字不认识返回 false
      */
     bool reset_to(const char* name);
 
-    // 每帧: 先执行攒下的换页请求, 再驱动当前页并收尾"已办完"的页
+    // 每帧: 执行攒下的换页请求 (页面无 tick 钩子, 定时器由 lv_timer_handler 驱动)
     void tick();
 
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    // 当前页注册名; 只剩外壳时为 "(none)"
-    const char* current_page_name() const { return (this->current_ != nullptr) ? this->current_->name() : "(none)"; }
+    // 当前页名; 只剩外壳时为 "(none)"
+    const char* current_page_name() const;
 
-    // 返回栈里现在几层(含当前页); 0 = 只剩外壳
-    std::size_t stack_depth() const { return this->stack_.size(); }
+    // 当前是否有一页活着 (0 = 只剩外壳)
+    std::size_t stack_depth() const { return (this->current_ == RouteOp::NONE) ? 0U : 1U; }
 
     // 桌面外壳 (页面挂控件树 / 改提示文字用)
     Desktop& get_desktop() { return this->desktop_; }
@@ -113,7 +103,7 @@ public:
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /**
-     * @brief 焦点组: 页面 enter 时把自己的输入控件加进来
+     * @brief 焦点组: 页面构造时把自己的输入控件加进来
      * @return lv_group_t* 焦点组; 指针后端返回 nullptr, 调用方必须容忍
      */
     lv_group_t* get_group() const;
@@ -131,62 +121,22 @@ private:
     enum class RouteOp : std::uint8_t
     {
         NONE = 0U,
-        SHOW,
-        BACK,
-        RESET
+        LOCK,
+        SETTING,
+        BACK
     };
 
-    // 一条换页请求 (只有一个槽位: 后到的覆盖先到的, 覆盖时打日志)
-    struct RouteRequest
-    {
-        RouteOp op_ = RouteOp::NONE;
-        Page*   target_ = nullptr;
-    };
+    // 排队一条换页请求 (只有一个槽位: 后到的覆盖先到的, 覆盖时打日志)
+    bool queue(RouteOp op);
 
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /**
-     * @brief 按注册名查页表
-     * @param[in] name const char* 注册名
-     * @return Page* 命中的页面; 没注册返回 nullptr (不打日志, 由调用方打)
-     */
-    Page* page_of(const char* name) const;
+    // 执行一条换页请求
+    void apply(RouteOp op);
 
-    /**
-     * @brief 排队一条换页请求
-     * @param[in] op     RouteOp 动作
-     * @param[in] target Page*   目标页 (BACK 传 nullptr)
-     * @return bool 恒 true
-     */
-    bool push_route(RouteOp op, Page* target);
+    // 收掉当前页 (内容对象先走, 再删页面容器)
+    void close_page();
 
-    /**
-     * @brief 执行一条换页请求 (全程序唯一改 stack/current 的地方)
-     * @param[in] op     RouteOp 动作
-     * @param[in] target Page*   目标页
-     * @return bool 成功返回 true
-     */
-    bool apply_route(RouteOp op, Page* target);
-
-    // 把攒下的请求按链执行掉, 最多 kRouteChainMax 跳
-    void flush_route();
-
-    // 收当前页: 按它自己的 quit_mode 决定隐藏还是拆树 (先摘 current 再收场)
-    void close_current();
-
-    /**
-     * @brief 收某一页(不碰栈): 按各自 quit_mode 隐藏或拆树
-     * @param[in] page Page* 要收的页
-     * @note  全程序收场只有这一个动作 —— 隐藏中的树随时能被 show_page 复用
-     */
-    static void close_page(Page* page);
-
-    /**
-     * @brief 目标页在栈里的位置
-     * @param[in] target const Page* 目标页
-     * @return std::size_t 栈下标; 不在栈里返回 kNoSlot
-     */
-    std::size_t stack_index_of(const Page* target) const;
+    // 收掉当前页并重建指定页
+    void open_page(RouteOp op);
 
     /**
      * @brief LVGL 事件回调适配 (user_data = this): 键值 == LV_KEY_ESC 就 back()
@@ -196,15 +146,16 @@ private:
 
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    Desktop       desktop_;         // 常驻: 壁纸 + 场景根 + 提示文字
-    TopBar        top_bar_;         // 常驻: 顶部状态栏
-    lv_display_t* disp_ = nullptr;  // 本会话的 display
-    InputBackend* input_ = nullptr; // 输入后端 (非拥有指针)
-
-    etl::array<Page*, kPageSlotMax> table_{};           // 页表: 存指针, 名字问 page->name()
-    etl::vector<Page*, kStackDepth> stack_{};           // 返回栈: 栈底是首页
-    Page*                           current_ = nullptr; // 当前页 (非拥有指针)
-    RouteRequest                    pending_{};         // 攒着待执行的换页请求
+    MainWindow*                 window_ = nullptr;  // 全局根 (MainWindow::create, 静态存储)
+    etl::optional<PageManage>   page_;              // 当前页面容器 (重建即换页)
+    etl::optional<LockScreen>   lock_view_;         // 锁屏内容
+    etl::optional<SettingMain>  setting_view_;      // 设置页内容
+    Desktop                     desktop_;           // 常驻: 壁纸 + 场景根 + 提示文字
+    TopBar                      top_bar_;           // 常驻: 顶部状态栏
+    lv_display_t*               disp_ = nullptr;    // 本会话的 display
+    InputBackend*               input_ = nullptr;   // 输入后端 (非拥有指针)
+    RouteOp                     pending_ = RouteOp::NONE; // 攒着待执行的换页请求
+    RouteOp                     current_ = RouteOp::NONE; // 当前页
 };
 } // namespace ui
 

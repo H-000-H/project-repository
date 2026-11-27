@@ -6,7 +6,7 @@
  */
 #ifndef LOCK_PASSWORD_HPP
 #define LOCK_PASSWORD_HPP
-#include "etl/atomic/atomic_gcc_sync.h"
+#include "etl/atomic.h"
 #include "etl/string.h"
 #include "etl/string_view.h"
 #include <cstdint>

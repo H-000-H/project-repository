@@ -2,8 +2,7 @@
  * @file ui_task.hh
  * @author H-000-H
  * @brief UI 任务: 组合根(显示 port + 外壳 + 页面) + 线程壳
- * @note  成员声明顺序 = 构造顺序, 别随便挪: 页面构造时要拿 App&, 所以 app_ 必须排在
- *        lock_ / setting_ 前面。
+ * @note  页面由 App 在换页时按需构造/回收, 这里只留 port 与 app。
  * @note  驱动收敛在一个线程: lv_timer_handler 里有 already_running 自旋保护, 并发调用
  *        会被直接顶掉 —— 所以别打算"多开几个 UI 线程"。
  * @copyright SPDX-License-Identifier: Apache-2.0
@@ -11,9 +10,7 @@
 #ifndef UI_TASK_HPP
 #define UI_TASK_HPP
 #include "input_backend.hh"
-#include "lock_screen.hh"
 #include "lvgl_port.hh"
-#include "setting_main.hh"
 #include "ui_app.hh"
 #include <cstdint>
 
@@ -22,15 +19,6 @@ namespace app
 class UiTask
 {
 public:
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    /**
-     * @brief 本屏的显示 port
-     * @note  id 是喂给 LvglPort 的屏号: 刷屏回调靠 `self()` 这个**模板静态**指针找单例,
-     *        真要开第二块物理屏必须换一个 id 再实例化(DTS 也要加节点), 否则两块屏共用一份 port
-     */
-    using PanelPort = ui::LvglPort<LV_COLOR_FORMAT_RGB565_SWAPPED, 0U, ui::kDefaultFlushBufferBytes>;
-
     static constexpr std::uint32_t kStackSize = 8192U;  // UI 线程栈 (字节)
     static constexpr std::uint8_t  kPriority = 12U;     // UI 线程优先级
     static constexpr std::uint32_t kLoopPeriodMs = 10U; // 主循环节拍, 与 lv_timer_handler 同拍
@@ -38,9 +26,9 @@ public:
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /**
-     * @brief 构造: 绑本屏的显示 port (只配单例, 不碰 LVGL 运行时)
+     * @brief 构造: 提交顶层静态绘制缓冲并拉起本屏 port (单实例, 无单例)
      * @param[in] panel_label  const char*   面板设备 label
-     * @param[in] panel_occupy std::uint16_t 第几块屏 (占用号)
+     * @param[in] panel_occupy std::uint16_t 整屏分几块刷 (0 → 1)
      */
     UiTask(const char* panel_label, std::uint16_t panel_occupy);
     ~UiTask() = default;
@@ -69,7 +57,7 @@ private:
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /**
-     * @brief 起本屏: port.init → app.init → 顶栏 → 页表 → 首页
+     * @brief 起本屏: port.init → app.init → 顶栏 → 首页
      * @return bool 就绪返回 true
      * @note  只能在 UI 线程调 (里面会建 LVGL 对象)
      */
@@ -77,10 +65,8 @@ private:
 
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
     /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
-    PanelPort&        port_;            // 显示 port 单例 (构造时绑, 非拥有)
-    ui::App           app_{};           // 外壳 + 页表 + 返回栈 + 输入后端
-    ui::LockScreen    lock_{app_};      // 页面: 锁屏
-    ui::SettingMain   setting_{app_};   // 页面: 设置
+    ui::LvglPort     port_;             // 显示 port (构造时交静态缓冲, 内部 init)
+    ui::App           app_{};           // 外壳 + 主窗口 + 页面容器 + 输入后端
     ui::InputBackend* input_ = nullptr; // 输入后端 (非拥有指针)
 };
 } // namespace app

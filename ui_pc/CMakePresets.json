@@ -16,9 +16,19 @@
         },
         {
             "name": "Debug-PcUi",
-            "displayName": "PC 端 UI DLL (宿主编译器, 含 LVGL)",
+            "displayName": "PC 端 UI DLL (Windows)",
             "description": "只编 app/ui 与 ui 两层, 产出 libui_logic.dll",
             "inherits": "pc-ui-default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        },
+        {
+            "name": "Debug-PcUi-Linux",
+            "displayName": "PC 端 UI (Linux 离屏)",
+            "description": "Linux 下无窗口构建, 产出 ui_host, 用 --hidden --ms N --bmp out.bmp 出图",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/Debug-PcUi-Linux",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug"
             }
@@ -28,6 +38,10 @@
         {
             "name": "Debug-PcUi",
             "configurePreset": "Debug-PcUi"
+        },
+        {
+            "name": "Debug-PcUi-Linux",
+            "configurePreset": "Debug-PcUi-Linux"
         }
     ]
 }

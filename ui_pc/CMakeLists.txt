@@ -6,6 +6,8 @@ set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+# Linux 下 ui_logic 是 .so, LVGL 静态库必须一起 -fPIC, 否则 R_X86_64_PC32 链接失败
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # clangd 靠这份数据库跳转 (app/ui/.clangd、ui/.clangd、ui_pc/.clangd 指向它)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -27,7 +29,7 @@ file(GLOB BUF_SRCS ${ROOT}/mini_tree/algorithm/buffer/*.c)
 # (GLOB 会把同层文件如 .clangd 也列进来 → 只保留目录)
 # 页面目录可以再往下一层(如 home/setting/xxx), 每深一层在这里补一条
 file(GLOB _APP_UI_DIRS_RAW ${ROOT}/app/ui/* ${ROOT}/app/ui/global/* ${ROOT}/app/ui/home/*
-                           ${ROOT}/app/ui/home/setting/* ${ROOT}/app/secure/*)
+                           ${ROOT}/app/ui/home/setting/* ${ROOT}/app/ui/page/* ${ROOT}/app/secure/*)
 set(_APP_UI_DIRS "")
 foreach(_d IN LISTS _APP_UI_DIRS_RAW)
     if(IS_DIRECTORY ${_d})
@@ -65,7 +67,6 @@ target_include_directories(ui_logic PUBLIC
     ${ROOT}/app/button
     ${ROOT}/app/button/button_base
     ${ROOT}/ui
-    ${ROOT}/ui/display
     ${ROOT}/ui/lvgl
     ${ROOT}/mini_tree/core/include
     ${ROOT}/mini_tree/board/include
@@ -81,7 +82,6 @@ target_include_directories(ui_logic PUBLIC
 
 target_compile_definitions(ui_logic PUBLIC
     _Static_assert=static_assert
-    ETL_NO_STL
     CONFIG_SYS_LOG_USE_MINI_LOG
     LV_CONF_INCLUDE_SIMPLE
     LV_KCONFIG_IGNORE

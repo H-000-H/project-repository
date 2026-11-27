@@ -1,7 +1,6 @@
 /**
  * @file host_main.cc
  * @author H-000-H
- * @brief PC 宿主: 开窗口 + 起 UI 线程, 让 app/ui 那层在 PC 上真跑起来
  * @note  用法:
  *        - ui_host.exe                                    开窗口跑, 按 ESC 或关窗退出
  *        - ui_host.exe --hidden --ms 2000 --bmp pc.bmp    跑 2 秒存图退出 (无人值守用)
@@ -12,7 +11,9 @@
 #include "pc_display.h"
 #include "pc_input.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +24,7 @@ namespace
 {
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
+#ifdef _WIN32
 // 崩溃现场: 打印异常地址与调用栈, 全部换算成 DLL 偏移 —— 事后用 nm 就能查符号
 LONG WINAPI crash_filter(EXCEPTION_POINTERS* info)
 {
@@ -42,6 +44,7 @@ LONG WINAPI crash_filter(EXCEPTION_POINTERS* info)
     std::fflush(stdout);
     return EXCEPTION_EXECUTE_HANDLER;
 }
+#endif
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
@@ -83,7 +86,9 @@ int main(int argc, char** argv)
                                      ? static_cast<std::uint32_t>(std::strtoul(ms_str, nullptr, 10))
                                      : 0U;
 
+#ifdef _WIN32
     SetUnhandledExceptionFilter(crash_filter);
+#endif
 
     std::printf("[ui_host] panel %dx%d, run_ms=%u, bmp=%s\n", kPcPanelWidth, kPcPanelHeight, run_ms,
                 (bmp != nullptr) ? bmp : "(none)");

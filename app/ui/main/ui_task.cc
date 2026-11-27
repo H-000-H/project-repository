@@ -21,10 +21,29 @@ namespace app
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 // 线程名 (日志用)
 constexpr const char* kUiThreadName = "UiThread";
+
+namespace
+{
+// 本屏绘制缓冲: 顶层静态区, 构造 port 时交出去 (单缓冲 16KB, 零堆)
+alignas(4) std::uint8_t kPanelBuffer[ui::kFlushBufferBytes] = {};
+
+// 面板配置: 分辨率由驱动 GET_INFO 给, 这里只填 label / 色号 / 缓冲 / 分块数
+ui::LvglPort::Config make_panel_config(const char* label, std::uint16_t occupy)
+{
+    ui::LvglPort::Config cfg{};
+    cfg.device_label = label;
+    cfg.color_format = LV_COLOR_FORMAT_RGB565_SWAPPED;
+    cfg.buffer = kPanelBuffer;
+    cfg.buffer_bytes = static_cast<std::uint32_t>(sizeof(kPanelBuffer));
+    cfg.occupy = occupy;
+    return cfg;
+}
+} // namespace
+
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 UiTask::UiTask(const char* panel_label, std::uint16_t panel_occupy)
-    : port_(PanelPort::get_instance(panel_label, panel_occupy))
+    : port_(make_panel_config(panel_label, panel_occupy))
 {
 }
 
@@ -32,7 +51,7 @@ UiTask::UiTask(const char* panel_label, std::uint16_t panel_occupy)
 /* ------------------------------------------------------------------------------------------------------------------------------------------------ */
 bool UiTask::prepare()
 {
-    const int ret = this->port_.Init();
+    const int ret = this->port_.init();
     if(ret != MINI_OK)
     {
         MT_LOG_ERROR(kUiThreadName, "port init failed: %d", ret);
@@ -40,7 +59,7 @@ bool UiTask::prepare()
     }
 
     /* 外壳: 桌面/顶栏/输入后端都挂在本屏 display 上, 不碰全局默认屏 */
-    if(!this->app_.init(this->port_.disp, *this->input_))
+    if(!this->app_.init(this->port_.display(), *this->input_))
     {
         MT_LOG_ERROR(kUiThreadName, "app init failed");
         return false;
@@ -52,23 +71,13 @@ bool UiTask::prepare()
     bar.add_item("20:31", 0, true);
     bar.add_item("88%");
 
-    /* 页表注册: 名字由页面自己带, 换页方只写字符串 */
-    if(!this->app_.bind_page(this->lock_))
-    {
-        MT_LOG_ERROR(kUiThreadName, "bind page lock failed");
-    }
-    if(!this->app_.bind_page(this->setting_))
-    {
-        MT_LOG_ERROR(kUiThreadName, "bind page setting failed");
-    }
-
-    /* 桌面图标: 名字与页名都是常驻字符串, 点击由 Desktop 排队换页 */
+    /* 页面由 App 换页时按名字构造, 这里只登记桌面图标 (名字常驻, 点击由 Desktop 排队换页) */
     this->app_.get_desktop().add_app_bar(LV_SYMBOL_SETTINGS, "Setting", "setting");
 
     /* 首页: 锁屏。reset_to 只排队, 真正建控件树发生在下一轮 App::tick */
     this->app_.reset_to("lock");
-    MT_LOG_INFO(kUiThreadName, "screen ready (%ux%u)", static_cast<unsigned>(this->port_.Width()),
-                static_cast<unsigned>(this->port_.Height()));
+    MT_LOG_INFO(kUiThreadName, "screen ready (%ux%u)", static_cast<unsigned>(this->port_.width()),
+                static_cast<unsigned>(this->port_.height()));
     return true;
 }
 
@@ -97,7 +106,7 @@ void UiTask::thread(void* param)
         /* 先换页/驱动页面, 再刷屏 */
         self->app_.tick();
 
-        if(self->port_.disp != nullptr)
+        if(self->port_.display() != nullptr)
         {
             lv_timer_handler();
         }
