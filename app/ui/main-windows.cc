@@ -51,8 +51,8 @@ namespace ui
             .unlock_fn    = ui_unlock,
         });
 
-        // 开设备 + 建 LVGL display; 
-        if(s_port->init() != MINI_OK)
+        // LvglPort 构造内已自动调用 init(), 这里只检查 display 是否就绪, 避免重复 init
+        if(s_port->display() == nullptr)
             return false;
 
         s_theme = ui::Theme::create(
@@ -88,6 +88,7 @@ namespace ui
         PageRouter router;
         WifiControlInterfacePage wifi_page;
         router.push(wifi_page.page());
+        last_wake_time_ = xTaskGetTickCount();
         for(;;)
         {
             const std::uint32_t wait_ms = s_port->handle();

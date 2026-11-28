@@ -35,7 +35,7 @@ public:
 private:
     bool wifi_system_init();
 
-    TickType_t          last_wake_time_ = xTaskGetTickCount();
+    TickType_t          last_wake_time_ = 0;
     std::uint32_t       delay_ms_       = 1000U;
     const char*         task_name_      = "wifi";
     TaskHandle_t        task_handle_    = nullptr;

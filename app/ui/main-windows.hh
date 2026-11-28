@@ -24,7 +24,7 @@ public:
     std::uint16_t get_priority() const noexcept;
 private:
     bool ui_system_init();
-    TickType_t last_wake_time_ = xTaskGetTickCount();
+    TickType_t last_wake_time_ = 0;
     std::uint32_t delay_ms_ = 5U;
     const char* task_name_ = "main-windows";
     TaskHandle_t task_handle_ = nullptr;

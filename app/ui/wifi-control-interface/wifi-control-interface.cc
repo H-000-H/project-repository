@@ -14,7 +14,6 @@ namespace ui
         theme->style_page_container(page_.get_page());
         lv_obj_t * top_bar = layout_.top_bar_slot();
         theme->style_nav_bar(top_bar);
-        theme->style_nav_bar(top_bar);
         lv_obj_t* title = lv_label_create(top_bar);
         lv_label_set_text(title, "WiFi");
         lv_obj_add_style(title, &theme->style_title(), 0);

@@ -52,6 +52,7 @@ namespace app
         }
 
         // 路由器是事件驱动的, 任务体只做周期巡检
+        last_wake_time_ = xTaskGetTickCount();
         for(;;)
             vTaskDelayUntil(&last_wake_time_, pdMS_TO_TICKS(delay_ms_));
     }
