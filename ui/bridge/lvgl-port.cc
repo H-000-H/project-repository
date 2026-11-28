@@ -1,10 +1,10 @@
 /**
- * @file lvgl_port.cc
+ * @file lvgl-port.cc
  * @author H-000-H
  * @brief LVGL 屏适配实现
  * @copyright SPDX-License-Identifier: Apache-2.0
  */
-#include "lvgl_port.hh"
+#include "lvgl-port.hh"
 #include "compiler_compat.h"
 #include "mini_time.h"
 #include "status.h"

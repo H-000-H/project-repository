@@ -1,11 +1,11 @@
-#include "app_wifi.hh"
+#include "wifi-router.hh"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_wifi_default.h"
 #include <algorithm>
 #include <cstring>
-namespace app
+namespace net
 {
     WifiRouter::WifiRouter() = default;
 

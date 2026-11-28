@@ -1,4 +1,4 @@
-#include "app_thread.hh"
+#include "app-thread.hh"
 #include "system_init.h"
 #include "driver.h"
 void mini_tree_pre_init()

@@ -1,7 +1,7 @@
 set(ui_dir ${CMAKE_CURRENT_LIST_DIR})
 set(ui_srcs
     ${ui_dir}/page/page-layout/page-layout.cc
-    ${ui_dir}/bridge/lvgl_port.cc
+    ${ui_dir}/bridge/lvgl-port.cc
     ${ui_dir}/page/page-manage/page-manage.cc
     ${ui_dir}/page/page-router/page-router.cc
     ${ui_dir}/theme/ui-theme.cc

@@ -67,7 +67,7 @@ namespace ui
          * @note 之后可用 RootWindow::get()->find(PageManage::tag<SettingPage>()) 找到
          */
         template <typename T = char>
-        PageManage(T type, lv_obj_t* parent = nullptr, bool visible = true)
+        PageManage(const T& type, lv_obj_t* parent = nullptr, bool visible = true)
             : PageManage(parent, visible)
         {
             (void)type; // 只取类型
@@ -76,7 +76,7 @@ namespace ui
 
         // 指定大小 + 类型识别
         template <typename T>
-        PageManage(T type, lv_obj_t* parent, int32_t width, int32_t height, bool visible = true)
+        PageManage(const T& type, lv_obj_t* parent, int32_t width, int32_t height, bool visible = true)
             : PageManage(parent, width, height, visible)
         {
             (void)type;
@@ -85,7 +85,7 @@ namespace ui
 
         // 指定位置和大小 + 类型识别
         template <typename T>
-        PageManage(T type, lv_obj_t* parent, int32_t x, int32_t y, int32_t width, int32_t height,
+        PageManage(const T& type, lv_obj_t* parent, int32_t x, int32_t y, int32_t width, int32_t height,
                    bool visible = true)
             : PageManage(parent, x, y, width, height, visible)
         {

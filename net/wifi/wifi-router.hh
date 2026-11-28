@@ -1,5 +1,5 @@
-#ifndef APP_WIFI_HH
-#define APP_WIFI_HH
+#ifndef WIFI_ROUTER_HH
+#define WIFI_ROUTER_HH
 /**
  * @brief WiFi 路由器 (STA / AP / STA_AP)
  */
@@ -12,7 +12,7 @@
 #include "esp_wifi.h"
 #include "esp_wifi_types_generic.h"
 
-namespace app
+namespace net
 {
     class WifiRouter
     {

@@ -1,12 +1,15 @@
-#include "lvgl_port.hh"
+#include "main-windows.hh"
+#include "freertos/idf_additions.h"
+#include "lvgl-port.hh"
 #include "ui-theme.hh"
 #include "page-manage.hh"
-#include "page_router.hh"
+#include "page-router.hh"
 #include "page-layout.hh"
 #include <cstdint>
 #include <new>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "wifi-control-interface.hh"
 namespace ui 
 {
     static ui::LvglPort*   s_port   = nullptr;
@@ -30,11 +33,15 @@ namespace ui
             (void)xSemaphoreGiveRecursive(xMutex);
     }
 
-    void ui_init()
+    MainWindows::MainWindows() = default;
+    MainWindows::~MainWindows() = default;
+
+    bool MainWindows::ui_system_init()
     {
         xMutex = xSemaphoreCreateRecursiveMutex();
-        s_port = new (s_port_storage) LvglPort({
-            .device_label = "lcd",
+        s_port = new (s_port_storage) LvglPort(
+            {
+            .device_label = "st7789",
             .color_format = LV_COLOR_FORMAT_RGB565,
             .buffer       = screen_buffer,
             .buffer_alt   = nullptr,           // 单缓冲填 nullptr
@@ -44,15 +51,88 @@ namespace ui
             .unlock_fn    = ui_unlock,
         });
 
-        s_theme = ui::Theme::create({
+        // 开设备 + 建 LVGL display; 
+        if(s_port->init() != MINI_OK)
+            return false;
+
+        s_theme = ui::Theme::create(
+            {
             .display       = s_port->display(),
             .style         = ui::ThemeStyle::Minimal, // 或 ui::ThemeStyle::Soft
             .mode          = ui::ThemeMode::Light,    // 或 ui::ThemeMode::Dark
             .enable_shadow = true,                    // 刷屏吃紧时可关掉
             .enable_anim   = true,
         });
+        if(s_theme == nullptr)
+            return false;
 
         s_window = ui::RootWindow::create();
+        if(s_window == nullptr)
+            return false;
+
         s_theme->style_page_container(s_window->root());
+        return true;
+    }
+
+    void MainWindows::thread()
+    {
+        // 任务启动后内部自取 handle, 外部只读 (get)
+        task_handle_ = xTaskGetCurrentTaskHandle();
+
+        if(!ui_system_init())
+        {
+            task_handle_ = nullptr;
+            vTaskDelete(nullptr);
+            return;
+        }
+        PageRouter router;
+        WifiControlInterfacePage wifi_page;
+        router.push(wifi_page.page());
+        for(;;)
+        {
+            const std::uint32_t wait_ms = s_port->handle();
+            vTaskDelayUntil(&last_wake_time_, pdMS_TO_TICKS((wait_ms > 0U) ? wait_ms : delay_ms_));
+        }
+    }
+
+    void MainWindows::task_entry(void* parameter)
+    {
+        auto* self = static_cast<MainWindows*>(parameter);
+        if(self != nullptr)
+            self->thread();
+    }
+
+    void MainWindows::set_delay(const std::uint32_t delay_ms)
+    {
+        delay_ms_ = delay_ms;
+    }
+    void MainWindows::get_delay(std::uint32_t &delay_ms)
+    {
+        delay_ms = delay_ms_;
+    }
+
+    TaskHandle_t MainWindows::get_task_handle() const noexcept
+    {
+        return task_handle_;
+    }
+
+    std::uint32_t MainWindows::get_task_stack() const noexcept
+    {
+        return task_stack_;
+    }
+
+    const char* MainWindows::get_task_name() const noexcept
+    {
+        return task_name_;
+    }
+
+    void MainWindows::set_priority(std::uint16_t priority)
+    {
+        priority_ = priority;
+    }
+
+    std::uint16_t MainWindows::get_priority() const noexcept
+    {
+        return priority_;
     }
 }

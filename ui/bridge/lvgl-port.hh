@@ -1,5 +1,5 @@
 /**
- * @file lvgl_port.hh
+ * @file lvgl-port.hh
  * @author H-000-H
  * @brief LVGL(v9) 屏适配: 设备/窗口/刷屏 + LVGL display 一体
  * @note 只持有缓冲指针, 内存由顶层在 lv_init/构造之前建好 (静态数组, 零堆);
