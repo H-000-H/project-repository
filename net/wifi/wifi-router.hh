@@ -51,6 +51,17 @@ namespace net
             Ap   ap;   /**< mode 含 AP 时使用 */
         };
 
+        /** @brief WiFi 运行期状态快照 */
+        struct Status
+        {
+            bool    enabled       = false;        /**< WiFi 射频是否运行中 */
+            bool    sta_connected = false;        /**< STA 是否已关联上游 AP */
+            int8_t  rssi          = -100;         /**< STA 信号强度 dBm */
+            uint8_t channel       = 1;            /**< 当前工作信道 */
+            uint8_t ap_clients    = 0;            /**< 本机 AP 当前连接客户端数 */
+            Mode    mode          = Mode::STA_AP; /**< 当前工作模式 */
+        };
+
         /** @brief 默认构造: 不做初始化, 需手动调 start() */
         WifiRouter();
         /** @brief 带参构造: 构造时直接 start(config) */
@@ -65,6 +76,13 @@ namespace net
         void start(const Config& config);
         /** @brief 停止 WiFi (同时关掉自动重连) */
         bool stop();
+        /** @brief 恢复已被 stop() 暂停的 WiFi */
+        bool resume();
+        /** @brief 触发 STA 手动重连 (仅运行中且含 STA 模式有效) */
+        bool reconnect();
+
+        /** @brief 获取当前 WiFi 运行状态 (信号强度 / 信道 / AP 客户端数等) */
+        Status get_status() const;
 
         /* ---------------- SSID / 密码 ---------------- */
 
@@ -130,6 +148,7 @@ namespace net
 
         bool                         reconnect_enabled_ = true;
         bool                         started_           = false;
+        bool                         running_           = false;
         bool                         napt_enabled_      = false;
 
         /* ---------------- 内部实现 ---------------- */

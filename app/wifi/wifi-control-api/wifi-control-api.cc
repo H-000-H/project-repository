@@ -4,6 +4,20 @@
 
 namespace app
 {
+    WifiControlApi::WifiControlApi() noexcept
+        : cmd_sem_(xSemaphoreCreateBinaryStatic(&cmd_sem_buf_))
+    {
+    }
+
+    WifiControlApi::~WifiControlApi() noexcept
+    {
+        if(cmd_sem_ != nullptr)
+        {
+            vSemaphoreDelete(cmd_sem_);
+            cmd_sem_ = nullptr;
+        }
+    }
+
     WifiControlApi& WifiControlApi::instance() noexcept
     {
         static WifiControlApi s_api;
@@ -26,7 +40,11 @@ namespace app
     {
         if(cmd.type == WifiCmdType::None)
             return false;
-        return cmd_queue_.push(cmd);
+        if(!cmd_queue_.push(cmd))
+            return false;
+        if(cmd_sem_ != nullptr)
+            (void)xSemaphoreGive(cmd_sem_);
+        return true;
     }
 
     bool WifiControlApi::set_enabled(bool enable) noexcept
@@ -92,6 +110,13 @@ namespace app
         cmd.type     = WifiCmdType::SetMaxLinks;
         cmd.value_u8 = max_links;
         return send_cmd(cmd);
+    }
+
+    bool WifiControlApi::wait_cmd(std::uint32_t timeout_ms) noexcept
+    {
+        if(cmd_sem_ == nullptr)
+            return !cmd_queue_.empty();
+        return xSemaphoreTake(cmd_sem_, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
     }
 
     bool WifiControlApi::receive_cmd(WifiCmd& out) noexcept

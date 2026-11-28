@@ -1,7 +1,6 @@
 #include "wifi-thread.hh"
 #include <algorithm>
 #include <cstring>
-#include "esp_wifi.h"
 
 namespace
 {
@@ -67,7 +66,6 @@ namespace app
             return false;
 
         router_.start(config_);
-        wifi_enabled_ = true;
         return true;
     }
 
@@ -89,38 +87,15 @@ namespace app
             switch(cmd.type)
             {
                 case WifiCmdType::Enable:
-                    if(!wifi_enabled_)
-                    {
-                        if(esp_wifi_start() == ESP_OK)
-                        {
-                            wifi_enabled_ = true;
-                            net::WifiRouter::Mode cur_mode = net::WifiRouter::Mode::STA_AP;
-                            router_.get_mode(cur_mode);
-                            if(cur_mode != net::WifiRouter::Mode::AP)
-                                (void)esp_wifi_connect();
-                        }
-                    }
+                    (void)router_.resume();
                     break;
 
                 case WifiCmdType::Disable:
-                    if(wifi_enabled_)
-                    {
-                        (void)router_.stop();
-                        wifi_enabled_ = false;
-                    }
+                    (void)router_.stop();
                     break;
 
                 case WifiCmdType::Reconnect:
-                    if(wifi_enabled_)
-                    {
-                        net::WifiRouter::Mode cur_mode = net::WifiRouter::Mode::STA_AP;
-                        router_.get_mode(cur_mode);
-                        if(cur_mode != net::WifiRouter::Mode::AP)
-                        {
-                            (void)esp_wifi_disconnect();
-                            (void)esp_wifi_connect();
-                        }
-                    }
+                    (void)router_.reconnect();
                     break;
 
                 case WifiCmdType::SetMode:
@@ -165,40 +140,17 @@ namespace app
 
     void WifiThread::publish_network_sample()
     {
+        const net::WifiRouter::Status st = router_.get_status();
+
         WifiNetSample sample{};
-        sample.enabled    = wifi_enabled_;
-        sample.sample_seq = ++sample_seq_;
-
-        net::WifiRouter::Mode cur_mode = net::WifiRouter::Mode::STA_AP;
-        router_.get_mode(cur_mode);
-        sample.mode = from_router_mode(cur_mode);
-
-        std::uint8_t cfg_channel = kWifiDefaultApChannel;
-        router_.get_channel(cfg_channel);
-        sample.channel = cfg_channel;
-
-        if(wifi_enabled_)
-        {
-            if(cur_mode != net::WifiRouter::Mode::AP)
-            {
-                wifi_ap_record_t ap_info{};
-                if(esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK)
-                {
-                    sample.sta_connected  = true;
-                    sample.rssi_dbm       = ap_info.rssi;
-                    sample.signal_quality = WifiControlApi::rssi_to_quality(ap_info.rssi);
-                    if(ap_info.primary > 0U)
-                        sample.channel = ap_info.primary;
-                }
-            }
-
-            if(cur_mode != net::WifiRouter::Mode::STA)
-            {
-                wifi_sta_list_t sta_list{};
-                if(esp_wifi_ap_get_sta_list(&sta_list) == ESP_OK)
-                    sample.ap_clients = static_cast<std::uint8_t>(sta_list.num);
-            }
-        }
+        sample.enabled        = st.enabled;
+        sample.sta_connected  = st.sta_connected;
+        sample.rssi_dbm       = st.rssi;
+        sample.signal_quality = st.sta_connected ? WifiControlApi::rssi_to_quality(st.rssi) : 0U;
+        sample.ap_clients     = st.ap_clients;
+        sample.channel        = st.channel;
+        sample.mode           = from_router_mode(st.mode);
+        sample.sample_seq     = ++sample_seq_;
 
         (void)api_.publish_sample(sample);
     }
@@ -217,20 +169,26 @@ namespace app
 
         publish_network_sample();
 
-        last_wake_time_ = xTaskGetTickCount();
-        std::uint32_t elapsed_ms = 0U;
+        TickType_t       last_sample_tick = xTaskGetTickCount();
+        const TickType_t sample_period    = pdMS_TO_TICKS(kWifiSampleIntervalMs);
         for(;;)
         {
-            process_commands();
-
-            elapsed_ms += delay_ms_;
-            if(elapsed_ms >= kWifiSampleIntervalMs)
+            // 阻塞等 200ms 信号量: UI 发命令立即唤醒, 无命令时不空转
+            const bool signaled = api_.wait_cmd(wait_timeout_ms_);
+            if(signaled || !api_.cmd_empty())
             {
-                elapsed_ms = 0U;
+                process_commands();
                 publish_network_sample();
+                last_sample_tick = xTaskGetTickCount();
+                continue;
             }
 
-            vTaskDelayUntil(&last_wake_time_, pdMS_TO_TICKS(delay_ms_));
+            const TickType_t now = xTaskGetTickCount();
+            if((now - last_sample_tick) >= sample_period)
+            {
+                last_sample_tick = now;
+                publish_network_sample();
+            }
         }
     }
 

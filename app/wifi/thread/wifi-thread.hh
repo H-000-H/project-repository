@@ -18,7 +18,7 @@ inline constexpr std::string_view      kWifiDefaultApPass     = "12345678";
 inline constexpr std::uint8_t          kWifiDefaultApChannel  = 1U;
 inline constexpr std::uint8_t          kWifiDefaultApMaxLinks = 4U;
 
-inline constexpr std::uint32_t         kWifiPollIntervalMs    = 200U;
+inline constexpr std::uint32_t         kWifiCmdWaitTimeoutMs  = 200U;
 inline constexpr std::uint32_t         kWifiSampleIntervalMs  = 1000U;
 
 inline constexpr net::WifiRouter::Config kDefaultWifiConfig{
@@ -70,17 +70,15 @@ private:
 
     WifiControlApi&         api_;
     net::WifiRouter         router_;
-    TickType_t              last_wake_time_ = 0;
-    std::uint32_t           delay_ms_       = kWifiPollIntervalMs;
-    const char*             task_name_      = "wifi-thread";
+    std::uint32_t           wait_timeout_ms_ = kWifiCmdWaitTimeoutMs;
+    const char*             task_name_       = "wifi-thread";
     TaskHandle_t            task_handle_    = nullptr;
     std::uint16_t           priority_       = 4U;
     std::uint32_t           task_stack_     = 4096U;
 
-    net::WifiRouter::Config config_         = {};
-    bool                    config_set_     = false;
-    bool                    wifi_enabled_   = false;
-    std::uint32_t           sample_seq_     = 0U;
+    net::WifiRouter::Config config_          = {};
+    bool                    config_set_      = false;
+    std::uint32_t           sample_seq_      = 0U;
 
     // 持久化字符串缓冲, 保证传给 WifiRouter::change_ssid/password 的 string_view 始终有效
     std::array<char, kWifiSsidMaxLen + 1U>     sta_ssid_buf_ = {};

@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <string_view>
 #include "etl/queue_spsc_atomic.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 namespace app
 {
@@ -67,16 +69,16 @@ struct WifiNetSample
 };
 
 /**
- * @brief WiFi 控制与状态 API: UI 线程与 WiFi 线程之间的无锁双向通道
+ * @brief WiFi 控制与状态 API: UI 线程与 WiFi 线程之间的无锁双向通道 + 命令唤醒信号量
  * @note
- *  - 命令通道 (UI -> WiFi)
- *  - 采样通道 (WiFi -> UI)
+ *  - 命令通道 (UI -> WiFi): SPSC 原子队列 + 静态二值信号量即时唤醒 
+ *  - 采样通道 (WiFi -> UI): SPSC 原子队列
  */
 class WifiControlApi
 {
 public:
-    WifiControlApi()  = default;
-    ~WifiControlApi() = default;
+    WifiControlApi() noexcept;
+    ~WifiControlApi() noexcept;
 
     WifiControlApi(const WifiControlApi&)            = delete;
     WifiControlApi& operator=(const WifiControlApi&) = delete;
@@ -104,7 +106,9 @@ public:
     bool set_channel(std::uint8_t channel) noexcept;
     bool set_max_links(std::uint8_t max_links) noexcept;
 
-    /* ---------------- WiFi 线程侧: 消费命令 & 发布采样 ---------------- */
+    /* ---------------- WiFi 线程侧: 阻塞等待 / 消费命令 & 发布采样 ---------------- */
+    /** @brief 阻塞等待新命令信号量 (有命令立刻返回 true; 超时返回 false) */
+    bool wait_cmd(std::uint32_t timeout_ms) noexcept;
     bool receive_cmd(WifiCmd& out) noexcept;
     bool cmd_empty() const noexcept;
     bool publish_sample(const WifiNetSample& sample) noexcept;
@@ -120,6 +124,8 @@ private:
 
     etl::queue_spsc_atomic<WifiCmd, kWifiCmdQueueCapacity>          cmd_queue_;
     etl::queue_spsc_atomic<WifiNetSample, kWifiSampleQueueCapacity> sample_queue_;
+    StaticSemaphore_t                                               cmd_sem_buf_{};
+    SemaphoreHandle_t                                               cmd_sem_ = nullptr;
 };
 } // namespace app
 #endif

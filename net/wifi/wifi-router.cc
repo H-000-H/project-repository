@@ -80,6 +80,7 @@ namespace net
 
         /* 启动后驱动投递 STA_START / AP_START 事件, 由事件回调触发首次连接 */
         ESP_ERROR_CHECK(esp_wifi_start());
+        running_ = true;
     }
 
     bool WifiRouter::init_wifi()
@@ -274,7 +275,67 @@ namespace net
         reconnect_enabled_ = false;
         if (reconnect_timer_)
             (void)esp_timer_stop(reconnect_timer_);
-        return esp_wifi_stop() == ESP_OK;
+        if (esp_wifi_stop() != ESP_OK)
+            return false;
+        running_ = false;
+        return true;
+    }
+
+    bool WifiRouter::resume()
+    {
+        if (!started_)
+            return false;
+        if (running_)
+            return true;
+
+        reconnect_enabled_ = (config_.mode != Mode::AP);
+        if (esp_wifi_start() != ESP_OK)
+            return false;
+        running_ = true;
+        return true;
+    }
+
+    bool WifiRouter::reconnect()
+    {
+        if (!running_ || config_.mode == Mode::AP)
+            return false;
+
+        if (reconnect_timer_)
+            (void)esp_timer_stop(reconnect_timer_);
+        (void)esp_wifi_disconnect();
+        return esp_wifi_connect() == ESP_OK;
+    }
+
+    WifiRouter::Status WifiRouter::get_status() const
+    {
+        Status st{};
+        st.enabled = running_;
+        st.mode    = config_.mode;
+        st.channel = config_.ap.channel;
+
+        if (!running_)
+            return st;
+
+        if (config_.mode != Mode::AP)
+        {
+            wifi_ap_record_t ap_info{};
+            if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK)
+            {
+                st.sta_connected = true;
+                st.rssi          = ap_info.rssi;
+                if (ap_info.primary > 0U)
+                    st.channel = ap_info.primary;
+            }
+        }
+
+        if (config_.mode != Mode::STA)
+        {
+            wifi_sta_list_t sta_list{};
+            if (esp_wifi_ap_get_sta_list(&sta_list) == ESP_OK)
+                st.ap_clients = static_cast<uint8_t>(sta_list.num);
+        }
+
+        return st;
     }
 
     void WifiRouter::change_ssid(const std::string_view ssid)
