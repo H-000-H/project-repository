@@ -131,7 +131,17 @@ namespace app
 
     bool WifiControlApi::publish_sample(const WifiNetSample& sample) noexcept
     {
-        return sample_queue_.push(sample);
+        if(!sample_queue_.push(sample))
+            return false;
+        if(sample_wake_cb_ != nullptr)
+            sample_wake_cb_(sample_wake_ctx_);
+        return true;
+    }
+
+    void WifiControlApi::set_sample_wake_cb(WakeCallback cb, void* ctx) noexcept
+    {
+        sample_wake_cb_  = cb;
+        sample_wake_ctx_ = ctx;
     }
 
     bool WifiControlApi::receive_sample(WifiNetSample& out) noexcept

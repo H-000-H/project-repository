@@ -43,7 +43,7 @@ enum class WifiCmdType : std::uint8_t
 };
 
 /**
- * @brief 跨线程值传递命令包 (固定尺寸, 无悬空指针风险, 零堆分配)
+ * @brief 跨线程值传递命令包
  */
 struct WifiCmd
 {
@@ -77,6 +77,8 @@ struct WifiNetSample
 class WifiControlApi
 {
 public:
+    using WakeCallback = void (*)(void* ctx);
+
     WifiControlApi() noexcept;
     ~WifiControlApi() noexcept;
 
@@ -113,7 +115,9 @@ public:
     bool cmd_empty() const noexcept;
     bool publish_sample(const WifiNetSample& sample) noexcept;
 
-    /* ---------------- UI 侧: 读取网络状态采样 ---------------- */
+    /* ---------------- UI 侧: 读取网络状态采样 & 注册唤醒回调 ---------------- */
+    /** @brief 注册采样到达唤醒钩子 (WiFi 线程 publish_sample 后回调, 用于 Give UI 信号量) */
+    void set_sample_wake_cb(WakeCallback cb, void* ctx) noexcept;
     bool receive_sample(WifiNetSample& out) noexcept;
     bool sample_empty() const noexcept;
 
@@ -125,7 +129,9 @@ private:
     etl::queue_spsc_atomic<WifiCmd, kWifiCmdQueueCapacity>          cmd_queue_;
     etl::queue_spsc_atomic<WifiNetSample, kWifiSampleQueueCapacity> sample_queue_;
     StaticSemaphore_t                                               cmd_sem_buf_{};
-    SemaphoreHandle_t                                               cmd_sem_ = nullptr;
+    SemaphoreHandle_t                                               cmd_sem_        = nullptr;
+    WakeCallback                                                    sample_wake_cb_ = nullptr;
+    void*                                                           sample_wake_ctx_ = nullptr;
 };
 } // namespace app
 #endif

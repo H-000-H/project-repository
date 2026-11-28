@@ -36,10 +36,39 @@ namespace app
     }
 
     UiThread::UiThread(WifiControlApi& wifi_api)
-        : wifi_api_(wifi_api)
+        : wifi_api_(wifi_api),
+          wake_sem_(xSemaphoreCreateBinaryStatic(&wake_sem_buf_))
     {
     }
-    UiThread::~UiThread() = default;
+
+    UiThread::~UiThread()
+    {
+        wifi_api_.set_sample_wake_cb(nullptr, nullptr);
+        if(wake_sem_ != nullptr)
+        {
+            vSemaphoreDelete(wake_sem_);
+            wake_sem_ = nullptr;
+        }
+    }
+
+    void UiThread::notify() noexcept
+    {
+        if(wake_sem_ != nullptr)
+            (void)xSemaphoreGive(wake_sem_);
+    }
+
+    void UiThread::notify_from_isr(BaseType_t* higher_priority_task_woken) noexcept
+    {
+        if(wake_sem_ != nullptr)
+            (void)xSemaphoreGiveFromISR(wake_sem_, higher_priority_task_woken);
+    }
+
+    void UiThread::on_wifi_sample_ready(void* ctx)
+    {
+        auto* self = static_cast<UiThread*>(ctx);
+        if(self != nullptr)
+            self->notify();
+    }
 
     bool UiThread::ui_system_init()
     {
@@ -93,11 +122,26 @@ namespace app
         WifiControlUi wifi_page(wifi_api_);
         router.push(wifi_page.page());
 
-        last_wake_time_ = xTaskGetTickCount();
+        // 注册 WiFi 采样到达唤醒钩子: 新状态一到立刻 Give 二值信号量唤醒 UI
+        wifi_api_.set_sample_wake_cb(&UiThread::on_wifi_sample_ready, this);
+
         for(;;)
         {
-            const std::uint32_t wait_ms = s_port->handle();
-            vTaskDelayUntil(&last_wake_time_, pdMS_TO_TICKS((wait_ms > 0U) ? wait_ms : delay_ms_));
+            {
+                ui::LvglPort::LockGuard guard(*s_port);
+                wifi_page.poll_samples();
+            }
+
+            wake_timeout_ms_ = s_port->handle();
+
+            TickType_t wait_ticks = portMAX_DELAY;
+            if(wake_timeout_ms_ != LV_NO_TIMER_READY)
+            {
+                const TickType_t ticks = pdMS_TO_TICKS(wake_timeout_ms_);
+                wait_ticks             = (ticks > 0U) ? ticks : 1U;
+            }
+            if(wake_sem_ != nullptr)
+                (void)xSemaphoreTake(wake_sem_, wait_ticks);
         }
     }
 
@@ -108,14 +152,9 @@ namespace app
             self->thread();
     }
 
-    void UiThread::set_delay(const std::uint32_t delay_ms)
+    std::uint32_t UiThread::get_wake_timeout() const noexcept
     {
-        delay_ms_ = delay_ms;
-    }
-
-    void UiThread::get_delay(std::uint32_t& delay_ms) const
-    {
-        delay_ms = delay_ms_;
+        return wake_timeout_ms_;
     }
 
     TaskHandle_t UiThread::get_task_handle() const noexcept

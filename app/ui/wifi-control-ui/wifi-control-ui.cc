@@ -126,18 +126,6 @@ namespace app
 
         lv_obj_t* btn_lbl = lv_label_create(reconnect_btn);
         lv_label_set_text(btn_lbl, "Reconnect");
-
-        // 定时消费 WiFi 线程上报的网络采样并刷新折线图
-        poll_timer_ = lv_timer_create(&WifiControlUi::poll_timer_cb, kWifiUiPollPeriodMs, this);
-    }
-
-    WifiControlUi::~WifiControlUi()
-    {
-        if(poll_timer_ != nullptr)
-        {
-            lv_timer_delete(poll_timer_);
-            poll_timer_ = nullptr;
-        }
     }
 
     void WifiControlUi::poll_samples()
@@ -244,13 +232,6 @@ namespace app
         if(self == nullptr)
             return;
         (void)self->api_.reconnect();
-    }
-
-    void WifiControlUi::poll_timer_cb(lv_timer_t* timer)
-    {
-        auto* self = static_cast<WifiControlUi*>(lv_timer_get_user_data(timer));
-        if(self != nullptr)
-            self->poll_samples();
     }
 
     ui::PageLayout& WifiControlUi::layout() noexcept { return layout_; }
