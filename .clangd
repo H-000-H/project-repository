@@ -1,0 +1,13 @@
+# clangd 无法执行 xtensa-esp32s3-elf-g++ 查询系统头, 这里手工补上工具链隐式 include
+# -nostdinc/-nostdinc++ 屏蔽主机的 glibc/libstdc++, 避免和工具链头混在一起
+# 工具链升级后需要同步修改路径和版本号
+CompileFlags:
+  Add:
+    - -nostdinc
+    - -nostdinc++
+    - -isystem/home/h-000-h/.espressif/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/xtensa-esp-elf/include/c++/15.2.0
+    - -isystem/home/h-000-h/.espressif/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3
+    - -isystem/home/h-000-h/.espressif/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/xtensa-esp-elf/include/c++/15.2.0/backward
+    - -isystem/home/h-000-h/.espressif/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/lib/gcc/xtensa-esp-elf/15.2.0/include
+    - -isystem/home/h-000-h/.espressif/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/lib/gcc/xtensa-esp-elf/15.2.0/include-fixed
+    - -isystem/home/h-000-h/.espressif/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/xtensa-esp-elf/include

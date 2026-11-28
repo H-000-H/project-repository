@@ -1,0 +1,6 @@
+## board (ESP32-S3 板级 HAL 组件) 的依赖清单
+dependencies:
+  ## WS2812 板载灯珠走 RMT, 依赖 espressif/led_strip 
+  espressif/led_strip:
+    version: "^3.0.0"
+    registry_url: "https://components.espressif.com"

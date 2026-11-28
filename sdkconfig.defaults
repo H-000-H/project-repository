@@ -1,0 +1,6 @@
+# mini_tree 平台身份声明 (Kconfig 要求 ESP-IDF 工程显式选中)
+CONFIG_PLATFORM_ESP32=y
+CONFIG_OS_FREERTOS=y
+# STA_AP 路由: IP 转发 + NAT (AP 客户端经 STA 出口上网)
+CONFIG_LWIP_IP_FORWARD=y
+CONFIG_LWIP_IPV4_NAPT=y
