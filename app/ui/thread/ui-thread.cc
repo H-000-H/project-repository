@@ -13,71 +13,76 @@
 
 namespace app
 {
-    static ui::LvglPort*     s_port   = nullptr;
-    static SemaphoreHandle_t xMutex   = nullptr;
-    static ui::Theme*        s_theme  = nullptr;
-    static ui::RootWindow*   s_window = nullptr;
+    static ui::LvglPort*     s_port                 = nullptr;
+    static SemaphoreHandle_t s_recursive_mutex      = nullptr;
+    static ui::Theme*        s_theme                = nullptr;
+    static ui::RootWindow*   s_window               = nullptr;
 
     constexpr std::size_t kScreenBufferSize = 1024U * 4U; // 4KB
     alignas(64) static std::uint8_t screen_buffer[kScreenBufferSize];
+#ifdef DOUBLE_BUFFER
+    alignas(64) static std::uint8_t screen_buffer_alt[kScreenBufferSize];
+#endif
     alignas(ui::LvglPort) static std::uint8_t s_port_storage[sizeof(ui::LvglPort)];
 
     // LVGL 锁钩子: Config 要求 void(*)()
     static void ui_lock()
     {
-        if(xMutex != nullptr)
-            (void)xSemaphoreTakeRecursive(xMutex, portMAX_DELAY);
+        if(s_recursive_mutex != nullptr)
+            (void)xSemaphoreTakeRecursive(s_recursive_mutex, portMAX_DELAY);
     }
 
     static void ui_unlock()
     {
-        if(xMutex != nullptr)
-            (void)xSemaphoreGiveRecursive(xMutex);
+        if(s_recursive_mutex != nullptr)
+            (void)xSemaphoreGiveRecursive(s_recursive_mutex);
     }
 
     UiThread::UiThread(WifiControlApi& wifi_api)
-        : wifi_api_(wifi_api),
-          wake_sem_(xSemaphoreCreateBinaryStatic(&wake_sem_buf_))
+        : wifi_api_(wifi_api)
     {
     }
 
     UiThread::~UiThread()
     {
         wifi_api_.set_sample_wake_cb(nullptr, nullptr);
-        if(wake_sem_ != nullptr)
-        {
-            vSemaphoreDelete(wake_sem_);
-            wake_sem_ = nullptr;
-        }
     }
 
-    void UiThread::notify() noexcept
+    void UiThread::post_event(UiEvent event) noexcept
     {
-        if(wake_sem_ != nullptr)
-            (void)xSemaphoreGive(wake_sem_);
+        const TaskHandle_t handle = task_handle_.load(std::memory_order_acquire);
+        const auto         bits   = static_cast<std::uint32_t>(event);
+        if((handle != nullptr) && (bits != 0U))
+            (void)xTaskNotify(handle, bits, eSetBits);
     }
 
-    void UiThread::notify_from_isr(BaseType_t* higher_priority_task_woken) noexcept
+    void UiThread::post_event_from_isr(UiEvent event, BaseType_t* higher_priority_task_woken) noexcept
     {
-        if(wake_sem_ != nullptr)
-            (void)xSemaphoreGiveFromISR(wake_sem_, higher_priority_task_woken);
+        const TaskHandle_t handle = task_handle_.load(std::memory_order_acquire);
+        const auto         bits   = static_cast<std::uint32_t>(event);
+        if((handle != nullptr) && (bits != 0U))
+            (void)xTaskNotifyFromISR(handle, bits, eSetBits, higher_priority_task_woken);
     }
 
     void UiThread::on_wifi_sample_ready(void* ctx)
     {
         auto* self = static_cast<UiThread*>(ctx);
         if(self != nullptr)
-            self->notify();
+            self->post_event(UiEvent::WifiSample);
     }
 
     bool UiThread::ui_system_init()
     {
-        xMutex = xSemaphoreCreateRecursiveMutex();
+        s_recursive_mutex = xSemaphoreCreateRecursiveMutex();
         s_port = new (s_port_storage) ui::LvglPort({
             .device_label = "st7789",
             .color_format = LV_COLOR_FORMAT_RGB565,
             .buffer       = screen_buffer,
+#ifdef DOUBLE_BUFFER
+            .buffer_alt   = screen_buffer_alt,
+#else
             .buffer_alt   = nullptr,           // 单缓冲填 nullptr
+#endif
             .buffer_bytes = kScreenBufferSize,
             .occupy       = 10U,               // 整屏分块数
             .lock_fn      = ui_lock,
@@ -109,11 +114,11 @@ namespace app
     void UiThread::thread()
     {
         // 任务启动后内部自取 handle, 外部只读 (get)
-        task_handle_ = xTaskGetCurrentTaskHandle();
+        task_handle_.store(xTaskGetCurrentTaskHandle(), std::memory_order_release);
 
         if(!ui_system_init())
         {
-            task_handle_ = nullptr;
+            task_handle_.store(nullptr, std::memory_order_release);
             vTaskDelete(nullptr);
             return;
         }
@@ -122,14 +127,23 @@ namespace app
         WifiControlUi wifi_page(wifi_api_);
         router.push(wifi_page.page());
 
-        // 注册 WiFi 采样到达唤醒钩子: 新状态一到立刻 Give 二值信号量唤醒 UI
+        // 注册 WiFi 采样到达唤醒钩子: 新状态一到即置位 UiEvent::WifiSample 唤醒 UI
         wifi_api_.set_sample_wake_cb(&UiThread::on_wifi_sample_ready, this);
 
+        // 首帧先消费一次可能已在队列中的初始采样
+        std::uint32_t pending = static_cast<std::uint32_t>(UiEvent::WifiSample);
         for(;;)
         {
+            if(has_event(pending, UiEvent::WifiSample))
             {
                 ui::LvglPort::LockGuard guard(*s_port);
                 wifi_page.poll_samples();
+            }
+
+            if(has_event(pending, UiEvent::Refresh))
+            {
+                ui::LvglPort::LockGuard guard(*s_port);
+                lv_obj_invalidate(lv_display_get_screen_active(s_port->display()));
             }
 
             wake_timeout_ms_ = s_port->handle();
@@ -140,8 +154,9 @@ namespace app
                 const TickType_t ticks = pdMS_TO_TICKS(wake_timeout_ms_);
                 wait_ticks             = (ticks > 0U) ? ticks : 1U;
             }
-            if(wake_sem_ != nullptr)
-                (void)xSemaphoreTake(wake_sem_, wait_ticks);
+
+            pending = 0U;
+            (void)xTaskNotifyWait(0U, static_cast<std::uint32_t>(UiEvent::All), &pending, wait_ticks);
         }
     }
 
@@ -159,7 +174,7 @@ namespace app
 
     TaskHandle_t UiThread::get_task_handle() const noexcept
     {
-        return task_handle_;
+        return task_handle_.load(std::memory_order_acquire);
     }
 
     std::uint32_t UiThread::get_task_stack() const noexcept
